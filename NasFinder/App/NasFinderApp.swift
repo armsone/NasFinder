@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 @main
 struct NasFinderApp: App {
@@ -90,6 +93,11 @@ struct NasFinderApp: App {
                     browserFavoritesStore.importPendingSharedArchives()
                     inboxStore.reload()
                     ShareIntentCoordinator.shared.consumeOnForeground(router: AppShellRouter.shared)
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
+                    if !ProcessInfo.processInfo.isiOSAppOnMac {
+                        WidgetCenter.shared.reloadTimelines(ofKind: "com.armsone.nasfinder.lock-screen")
+                    }
+                    #endif
                     #if targetEnvironment(macCatalyst)
                     MacDirectUpdateManager.shared.checkAtStartupIfNeeded()
                     #endif

@@ -175,12 +175,13 @@ private struct NasFinderAccessoryGlyph: View {
 private struct NasFinderLockWidgetView: View {
     var body: some View {
         ZStack {
-            AccessoryWidgetBackground()
+            Circle()
+                .strokeBorder(.primary, lineWidth: 1.35)
 
             NasFinderAccessoryGlyph()
                 .foregroundStyle(.primary)
                 .widgetAccentable()
-                .padding(2)
+                .padding(6)
                 .unredacted()
         }
         .unredacted()
