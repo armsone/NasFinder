@@ -162,7 +162,11 @@ if [[ "$device_identifier" == "mac" ]]; then
     mac_source_guard "설치 직후" || { mac_rollback; exit 1; }
 
     echo "[5/5] Launching the installed app"
-    open "$mac_target" || { mac_rollback; exit 1; }
+    if [[ "${NASFINDER_MAC_BACKGROUND_LAUNCH:-0}" == "1" ]]; then
+        open -gj "$mac_target" || { mac_rollback; exit 1; }
+    else
+        open "$mac_target" || { mac_rollback; exit 1; }
+    fi
 
     echo "Verified install complete"
     echo "commit: $verified_sha"

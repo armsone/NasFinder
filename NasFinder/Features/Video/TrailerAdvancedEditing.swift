@@ -238,6 +238,10 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
     var sourceOut: Double
     var volume: Double
 
+    var movieOutputLimit: Double?
+
+    var outsideMovie: Bool { movieOutputLimit.map { outputStart >= $0 } ?? false }
+
     /// Effective timeline placement intersected with project duration.
     struct EffectivePlacement: Equatable, Sendable {
         var outputStart: Double
@@ -294,7 +298,7 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case stableID, id, relativeFile, outputStart, sourceIn, sourceOut, volume
+        case stableID, id, relativeFile, outputStart, sourceIn, sourceOut, volume, movieOutputLimit
     }
 
     init(from decoder: Decoder) throws {
@@ -315,6 +319,7 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
             sourceOut: sOut,
             volume: vol
         )
+        if let value = try c.decodeIfPresent(Double.self, forKey: .movieOutputLimit), value.isFinite, value >= 0 { movieOutputLimit = value }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -325,6 +330,7 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
         try container.encode(sourceIn, forKey: .sourceIn)
         try container.encode(sourceOut, forKey: .sourceOut)
         try container.encode(volume, forKey: .volume)
+        try container.encodeIfPresent(movieOutputLimit, forKey: .movieOutputLimit)
     }
 
     /// Hard timeline range required by this voiceover take before any project duration clipping.
@@ -335,8 +341,8 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
         guard outputStart.isFinite && outputStart >= 0.0 else { return nil }
         guard sourceIn.isFinite && sourceOut.isFinite && sourceOut > sourceIn else { return nil }
         let duration = sourceOut - sourceIn
-        let end = outputStart + duration
-        guard end.isFinite else { return nil }
+        let end = min(outputStart + duration, movieOutputLimit ?? .infinity)
+        guard end > outputStart, end.isFinite else { return nil }
         return outputStart..<end
     }
 
@@ -365,7 +371,7 @@ struct TrailerVoiceoverTake: Identifiable, Codable, Equatable, Sendable {
         let offsetFromTakeStart = effectiveStart - outputStart
         let effectiveSourceIn = sourceIn + offsetFromTakeStart
 
-        let effectiveEnd = min(projectDuration, takeOutputEnd)
+        let effectiveEnd = min(projectDuration, takeOutputEnd, movieOutputLimit ?? .infinity)
         let effectiveDuration = max(0.0, effectiveEnd - effectiveStart)
         guard effectiveDuration > 0.0001 else { return nil }
         let effectiveSourceOut = effectiveSourceIn + effectiveDuration
@@ -580,6 +586,7 @@ struct TrailerTransition: Codable, Equatable, Sendable {
 /// Note: Keyframe presence (keyframes.isEmpty == false) disables auto framing for this clip at integration.
 /// Does not mutate raw sourceStart/length or manual protection fields.
 struct TrailerClipAdjustments: Codable, Equatable, Sendable {
+    var movieTimeRate: Bool? = nil
     var rate: Double
     var color: TrailerColorAdjustment?
     var keyframes: [TrailerTransformKeyframe]
@@ -605,13 +612,14 @@ struct TrailerClipAdjustments: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case rate, color, keyframes, transition, cues, suppressions
+        case rate, color, keyframes, transition, cues, suppressions, movieTimeRate
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let r = (try? container.decodeIfPresent(Double.self, forKey: .rate)) ?? 1.0
-        let safeRate = (r.isFinite && r >= 0.25 && r <= 4.0) ? r : 1.0
+        movieTimeRate = try container.decodeIfPresent(Bool.self, forKey: .movieTimeRate)
+        let safeRate = (r.isFinite && r > 0 && (movieTimeRate == true || r >= 0.25) && r <= 4) ? r : 1
         self.rate = safeRate
         self.color = try? container.decodeIfPresent(TrailerColorAdjustment.self, forKey: .color)
         self.keyframes = (try? container.decodeIfPresent([TrailerTransformKeyframe].self, forKey: .keyframes)) ?? []
@@ -760,7 +768,7 @@ enum TrailerClipTimeMappingFactory {
     /// and adjacent duration limits (0 <= o_i < min(d_i, d_(i+1))).
     /// Uses O_0 = 0, O_(i+1) = O_i + d_i - o_i.
     static func buildTimelineMappings(
-        clips: [TrailerClipInput]
+        clips: [TrailerClipInput], allowMovieSlowMotion: Bool = false
     ) throws -> [TrailerClipTimeMapping] {
         guard !clips.isEmpty else {
             throw TrailerTimeMappingError.emptyClips
@@ -795,7 +803,7 @@ enum TrailerClipTimeMappingFactory {
                     sourceLength: clip.sourceLength
                 )
             }
-            let safeRate = (clip.rate >= 0.25 && clip.rate <= 4.0) ? clip.rate : 1.0
+            let safeRate = clip.rate > 0 && (allowMovieSlowMotion || clip.rate >= 0.25) && clip.rate <= 4 ? clip.rate : 1
             let outputDuration = clip.sourceLength / safeRate
             guard outputDuration.isFinite && outputDuration > 0.0 else {
                 throw TrailerTimeMappingError.nonFiniteInput(sceneID: clip.sceneID, description: "outputDuration is non-finite or overflowed")

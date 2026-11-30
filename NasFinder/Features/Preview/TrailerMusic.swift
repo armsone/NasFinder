@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum TrailerMusicPolicy: String, CaseIterable, Identifiable {
     /// The video lasts exactly as long as the music.
@@ -50,6 +51,8 @@ struct TrailerMusicSelection: Equatable {
     var autoDuck = true
     /// 배경음악 음량 배율(0...1). 원본 소리 음량과 따로 정하고, 자동 조절 결과에 곱한다.
     var level = 1.0
+    var fadeIn = true
+    var fadeOut = true
 
     /// The length a fitted video comes to: the music's own length times `fitCount`.
     var fittedDuration: Double { duration * Double(max(1, fitCount)) }
@@ -291,12 +294,18 @@ enum TrailerMusicMix {
     /// Returns the end of what was inserted and how many pieces it took.
     static func insertPieces(into musicTrack: AVMutableCompositionTrack, source: AVAssetTrack, range: CMTimeRange,
                              total: CMTime, policy: TrailerMusicPolicy) throws -> (end: CMTime, pieces: Int) {
+        guard range.duration.isNumeric, range.duration.seconds > 0,
+              total.isNumeric, total.seconds >= 0 else { throw TrailerMusicError.unreadable }
+        // A movie can be two hours long, and an imported song can be a single second.
+        // Keep the same music through the real movie time without changing its stored repeat setting.
+        let maximumPieces = max(TrailerMusic.maximumRepeats,
+                                Int(ceil(VideoTrailerBatchPlan.maximumRequestedDuration / TrailerMusic.minimumDuration)) + 1)
         var cursor = CMTime.zero
         var pieces = 0
         let playsOnce = policy == .single
         while CMTimeCompare(cursor, total) < 0, !(playsOnce && pieces == 1) {
             pieces += 1
-            guard pieces <= TrailerMusic.maximumRepeats else { throw TrailerMusicError.tooManyRepeats }
+            guard pieces <= maximumPieces else { throw TrailerMusicError.tooManyRepeats }
             let piece = CMTimeMinimum(range.duration, CMTimeSubtract(total, cursor))
             try musicTrack.insertTimeRange(CMTimeRange(start: range.start, duration: piece), of: source, at: cursor)
             cursor = CMTimeAdd(cursor, piece)
@@ -304,12 +313,49 @@ enum TrailerMusicMix {
         return (cursor, pieces)
     }
 
+    /// Shape the beginning and end of the whole music track, including all its loops.
+    static func applyingFades(to ramps: [TrailerMusicDucking.Ramp], total: Double,
+                              fadeIn: Bool, fadeOut: Bool) -> [TrailerMusicDucking.Ramp] {
+        guard (fadeIn || fadeOut), total.isFinite, total > 0 else { return ramps }
+        let startDuration = min(0.3, total / 2)
+        let endDuration = min(1.0, total / 2)
+        var points: Set<Double> = [0, total]
+        if fadeIn { points.insert(startDuration) }
+        if fadeOut { points.insert(total - endDuration) }
+        for ramp in ramps {
+            points.insert(ramp.start)
+            points.insert(ramp.end)
+        }
+        var index = 0
+        func gain(at time: Double) -> Float {
+            while index < ramps.count && time > ramps[index].end { index += 1 }
+            var value = index > 0 ? ramps[index - 1].to : (ramps.first?.from ?? TrailerMusicDucking.loudVolume)
+            if index < ramps.count, time >= ramps[index].start {
+                let ramp = ramps[index]
+                let fraction = Float((time - ramp.start) / (ramp.end - ramp.start))
+                value = ramp.from + (ramp.to - ramp.from) * fraction
+            }
+            let rising = fadeIn ? max(0, time / startDuration) : 1
+            let falling = fadeOut ? max(0, (total - time) / endDuration) : 1
+            return value * Float(min(1, rising, falling))
+        }
+        let times = points.sorted()
+        var previous = gain(at: 0)
+        return zip(times, times.dropFirst()).map { start, end in
+            let next = gain(at: end)
+            defer { previous = next }
+            return .init(start: start, end: end, from: previous, to: next)
+        }
+    }
+
     /// Ducking ramps and level for the one music track covering `0...musicEnd`.
     static func audioMix(for musicTrack: AVMutableCompositionTrack, selection: TrailerMusicSelection?,
                          originalSound: [TrailerMusicDucking.Clip], musicEnd: Double) -> (mix: AVMutableAudioMix, ramps: Int) {
         let parameters = AVMutableAudioMixInputParameters(track: musicTrack)
         let level = Float(min(1, max(0, selection?.level ?? 1)))
-        let ramps = TrailerMusicDucking.ramps(clips: originalSound, total: musicEnd, enabled: selection?.autoDuck ?? true)
+        let ducking = TrailerMusicDucking.ramps(clips: originalSound, total: musicEnd, enabled: selection?.autoDuck ?? true)
+        let ramps = applyingFades(to: ducking, total: musicEnd,
+                                  fadeIn: selection?.fadeIn == true, fadeOut: selection?.fadeOut == true)
         for ramp in ramps {
             let rampStart = CMTime(seconds: ramp.start, preferredTimescale: 600)
             let rampEnd = CMTime(seconds: ramp.end, preferredTimescale: 600)
@@ -317,7 +363,7 @@ enum TrailerMusicMix {
             parameters.setVolumeRamp(fromStartVolume: ramp.from * level, toEndVolume: ramp.to * level,
                                      timeRange: CMTimeRange(start: rampStart, end: rampEnd))
         }
-        if selection?.autoDuck == false {
+        if ramps.isEmpty, selection?.autoDuck == false {
             parameters.setVolume(TrailerMusicDucking.loudVolume * level, at: .zero)
         } else if ramps.isEmpty, level != 1 {
             parameters.setVolume(level, at: .zero)
@@ -442,13 +488,14 @@ final class TrailerMusicAuditionPlayer: NSObject, ObservableObject, AVAudioPlaye
 
 /// Where the music picker is looking for music.
 private enum TrailerMusicLocation: String, CaseIterable, Identifiable {
-    case phoneHard, network, favorites
+    case phoneHard, samples, network, favorites
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .phoneHard: "폰하드"
+        case .samples: "기본 음악"
         case .network: "네트워크"
         case .favorites: "즐겨찾기"
         }
@@ -469,14 +516,19 @@ struct TrailerMusicPickerView: View {
     @EnvironmentObject private var inboxStore: SharedInboxStore
     @State private var durations: [UUID: Double] = [:]
     @State private var unusable: [UUID: String] = [:]
+    @Environment(\.moviePrivateOwner) private var privateProject
     @State private var showingBrowser = false
+    @State private var choosingAudio = false
+    @State private var importPrivate = false
     @State private var downloadedID: UUID?
     @State private var location = TrailerMusicLocation.phoneHard
     @StateObject private var audition = TrailerMusicAuditionPlayer()
     @StateObject private var remote = TrailerMusicRemoteLoader()
 
     private var audioRecords: [SharedInboxRecord] {
-        inboxStore.records.filter { Self.isStoredInMusicFolder($0) && LocalInboxFileService.remoteItem(for: $0).isAudio }
+        let scope = PrivateScope(records: inboxStore.allRecords)
+        return inboxStore.records.filter { Self.isStoredInMusicFolder($0) && LocalInboxFileService.remoteItem(for: $0).isAudio
+            && (privateProject && PrivacyMode.currentlyActive || !scope.contains($0)) }
     }
 
     /// `Music/…` at any depth, by the record's own stored path. Where that path really
@@ -513,6 +565,27 @@ struct TrailerMusicPickerView: View {
                     .listRowInsets(EdgeInsets())
                 }
                 switch location {
+                case .samples:
+                    Section("한클립 기본 음악") {
+                        ForEach(MovieSampleTrack.allCases) { sample in
+                            if let track = sample.selection {
+                                HStack {
+                                    Button {
+                                        audition.toggle(id: track.recordID.uuidString, url: track.url)
+                                    } label: {
+                                        Image(systemName: audition.playingID == track.recordID.uuidString ? "stop.fill" : "play.fill")
+                                            .frame(width: 44, height: 44)
+                                    }.buttonStyle(.borderless).accessibilityLabel(track.name + " 미리 듣기")
+                                    Button {
+                                        onPick(track)
+                                        dismiss()
+                                    } label: {
+                                        musicRowForSample(track)
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
                 case .phoneHard:
                     phoneHardSections
                 case .network:
@@ -554,6 +627,20 @@ struct TrailerMusicPickerView: View {
             }
         }
         .task(id: audioRecords.map(\.id)) { await measureDurations() }
+        .fileImporter(isPresented: $choosingAudio, allowedContentTypes: [.audio]) { result in
+            guard case .success(let url) = result else { return }
+            let privateCopy = importPrivate
+            Task {
+                do {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    _ = try await TrailerMusic.usableDuration(of: url)
+                    let record = try await inboxStore.importMusicFile(at: url, originalFilename: url.lastPathComponent,
+                        contentTypeIdentifier: UTType(filenameExtension: url.pathExtension)?.identifier, isPrivate: privateCopy)
+                    downloadedID = record.id
+                } catch { audition.fail("선택한 오디오를 가져올 수 없습니다.", error: error) }
+            }
+        }
         .fullScreenCover(isPresented: $showingBrowser) {
             WebBrowserView(onMusicSaved: { downloadedID = $0.id })
         }
@@ -606,6 +693,10 @@ struct TrailerMusicPickerView: View {
                 .font(MacUIScale.sectionNoteFont)
         }
         Section {
+            Button("파일에서 음악 가져오기", systemImage: "folder") {
+                importPrivate = privateProject || PrivacyMode.currentlyActive
+                choosingAudio = true
+            }
             Button("브라우저에서 음악 받기", interfaceSystemImage: "globe") {
                 audition.stop()
                 showingBrowser = true
@@ -652,6 +743,15 @@ struct TrailerMusicPickerView: View {
     private func detail(for record: SharedInboxRecord) -> String {
         let length = durations[record.id].map(videoTrailerTime) ?? unusable[record.id] ?? "확인 중…"
         return record.id == downloadedID ? "\(length) · 방금 받음" : length
+    }
+
+    private func musicRowForSample(_ track: TrailerMusicSelection) -> some View {
+        HStack {
+            Text(track.name)
+            Spacer()
+            Text(videoTrailerTime(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if track.recordID == currentID { Image(systemName: "checkmark") }
+        }.contentShape(Rectangle())
     }
 
     private func pick(_ record: SharedInboxRecord) {

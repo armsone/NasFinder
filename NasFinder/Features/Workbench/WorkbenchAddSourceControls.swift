@@ -69,7 +69,7 @@ struct WorkbenchAddSourceControls: View {
                     Button("파인더에서 담기 (NAS·폰하드 등)", interfaceSystemImage: "externaldrive.connected.to.line.below", action: openFinder)
                 }
             } label: {
-                InterfaceToolbarIcon(systemName: "plus")
+                Label("담기", systemImage: "plus").labelStyle(.titleAndIcon).frame(minHeight: 44)
             }
             .accessibilityLabel("포켓에 담기")
         }

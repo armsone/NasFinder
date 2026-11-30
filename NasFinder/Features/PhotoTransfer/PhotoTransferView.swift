@@ -128,13 +128,13 @@ struct PhotoTransferView: View {
             Button {
                 isSendingFlowSelected = true
             } label: {
-                Label("보내기", interfaceSystemImage: "nf.send")
+                Label("보낼 파일 고르기", interfaceSystemImage: "nf.send")
                     .font(.ui(.subheadline))
             }
             Button {
                 pairingRole = .receiver
             } label: {
-                Label("받기", interfaceSystemImage: "nf.receive")
+                Label("받기용 QR 코드 열기", interfaceSystemImage: "nf.receive")
                     .font(.ui(.subheadline))
             }
             .accessibilityHint("수신을 시작하고 QR 코드를 표시합니다.")
@@ -172,7 +172,7 @@ struct PhotoTransferView: View {
                     .accessibilityHint("작업대에서 고른 일부 항목 대신 이 포켓의 전체 항목을 보낼 목록으로 사용합니다.")
             }
         } header: {
-            sectionHeader("1 보낼 포켓", systemImage: "nf.pocket")
+            sectionHeader("보낼 포켓", systemImage: "nf.pocket")
         } footer: {
             Text("보낼 항목은 작업대의 포켓에 모읍니다. 어떤 포켓에도 자동으로 담지 않습니다.")
                 .font(.ui(.caption2))
@@ -185,7 +185,7 @@ struct PhotoTransferView: View {
         Section {
             WorkbenchAddSourceControls(pocketID: selectedPocket?.id, layout: .rows) { isGooglePresented = true }
         } header: {
-            sectionHeader("2 담을 곳 선택", systemImage: "plus.circle")
+            sectionHeader("보낼 파일 담기", systemImage: "plus.circle")
         } footer: {
             Text(selectedPocket == nil
                  ? "먼저 위에서 포켓을 고르세요."
@@ -201,7 +201,7 @@ struct PhotoTransferView: View {
         let videos = entries.filter { $0.mediaKind == .video }.count
         let folders = entries.filter(\.isFolder).count
         let others = entries.filter { $0.mediaKind == .other }.count
-        var title = "3 보내기 목록 · \(entries.count)개 (사진 \(photos) · 영상 \(videos)"
+        var title = "보내기 목록 · \(entries.count)개 (사진 \(photos) · 영상 \(videos)"
         if folders > 0 { title += " · 폴더 \(folders)" }
         if others > 0 { title += " · 지원 안 함 \(others)" }
         title += ")"
@@ -233,7 +233,7 @@ struct PhotoTransferView: View {
             .accessibilityHint("보낼 항목을 확인한 뒤 받는 기기에 표시된 QR 코드를 스캔해 연결합니다.")
             .disabled((selectedPocket.map { transferEntries(in: $0).isEmpty } ?? true) || run.isBusy)
         } header: {
-            sectionHeader("4 다른 폰 연결", systemImage: "wifi")
+            sectionHeader("받을 기기 연결", systemImage: "wifi")
         } footer: {
             Text("두 기기가 같은 Wi-Fi에 있어야 합니다.")
                 .font(.ui(.caption2))

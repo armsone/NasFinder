@@ -120,12 +120,12 @@ final class ShareViewController: UIViewController, @unchecked Sendable {
         cancelButton.setTitle("취소", for: .normal)
         cancelButton.addTarget(self, action: #selector(cancelImport), for: .touchUpInside)
 
-        doneButton.setTitle("완료", for: .normal)
+        doneButton.setTitle("공유 창 닫기", for: .normal)
         doneButton.isHidden = true
         doneButton.addTarget(self, action: #selector(completeWithoutOpening), for: .touchUpInside)
 
-        configureChoiceButton(makeVideoButton, title: "영상 만들기", symbol: "film", action: #selector(chooseMakeVideo))
-        configureChoiceButton(photoSelectButton, title: "사진 선별", symbol: "photo.stack", action: #selector(choosePhotoSelect))
+        configureChoiceButton(makeVideoButton, title: "영화 재료로 보내기", symbol: "film", action: #selector(chooseMakeVideo))
+        configureChoiceButton(photoSelectButton, title: "사진 선별로 보내기", symbol: "photo.stack", action: #selector(choosePhotoSelect))
         choiceStack.axis = .vertical
         choiceStack.spacing = 10
         choiceStack.isHidden = true

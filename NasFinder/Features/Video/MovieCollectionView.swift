@@ -5,11 +5,14 @@ import UniformTypeIdentifiers
 /// 컬렉션 목적지: 세로 포스터 격자. 고정 + 직접 정한 순서, 이름·포스터 변경, 압축, 공유, 제거.
 struct MovieCollectionView: View {
     @ObservedObject private var store = MovieCollectionStore.shared
+    @State private var photoImport: MovieCollectionPhotoImport?
+    @State private var fileImportPrivate = false
     @State private var isImporting = false
     @State private var pendingImport: [URL] = []
     @State private var playing: CollectedVideo?
     @State private var renaming: CollectedVideo?
     @State private var renameText = ""
+    @State private var memoProjectID: UUID?
     @State private var posterTarget: CollectedVideo?
     @State private var compressTarget: CollectedVideo?
     @State private var removeTarget: CollectedVideo?
@@ -32,21 +35,35 @@ struct MovieCollectionView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: 12)]
 
+    private var importMenu: some View {
+        Menu {
+            Button("사진 보관함에서 선택", interfaceSystemImage: "photo.on.rectangle") {
+                photoImport = MovieCollectionPhotoImport(calendar: false, privateOrigin: PrivacyMode.currentlyActive)
+            }
+            Button("촬영 달력에서 선택", interfaceSystemImage: "calendar") {
+                photoImport = MovieCollectionPhotoImport(calendar: true, privateOrigin: PrivacyMode.currentlyActive)
+            }
+            Button("파일에서 선택", interfaceSystemImage: "folder") {
+                fileImportPrivate = PrivacyMode.currentlyActive
+                isImporting = true
+            }
+        } label: {
+            Label("영상 가져오기", interfaceSystemImage: "nf.import").porcelainFont(.tile)
+        }
+        .frame(minHeight: 44)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("\(store.videos.count)편").porcelainFont(.meta).foregroundStyle(PorcelainMetrics.secondary)
                 Spacer()
-                Button { isImporting = true } label: {
-                    Label("영상 가져오기", interfaceSystemImage: "nf.import").porcelainFont(.tile)
-                }
-                .frame(minHeight: 44)
+                if !store.videos.isEmpty { importMenu }
             }
             .padding(.horizontal, 16)
             if store.videos.isEmpty {
                 PorcelainStateView(
-                    systemImage: "photo.stack", title: "컬렉션이 비어 있습니다",
-                    message: "완성한 영상을 컬렉션에 추가하거나 + 영상 가져오기로 파일을 가져오세요.")
+                    systemImage: "photo.stack", title: "아직 보관한 완성 영상이 없습니다") { importMenu }
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 14) {
@@ -89,11 +106,19 @@ struct MovieCollectionView: View {
         } message: {
             Text("원본은 그대로 두고 앱 안에 복사본을 만든 뒤, 복사가 확인되면 이 항목이 복사본을 쓰도록 바뀝니다. 앱 저장 공간을 차지합니다.")
         }
+        .onReceive(NotificationCenter.default.publisher(for: PrivacyMode.didChangeNotification)) { _ in
+            photoImport = nil
+            pendingImport = []
+            isImporting = false
+            memoProjectID = nil
+            posterTarget = nil
+        }
+        .sheet(item: $photoImport) { choice in MovieCollectionPhotoImportSheet(choice: choice) }
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.movie], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { pendingImport = urls }
+            if fileImportPrivate == PrivacyMode.currentlyActive, case .success(let urls) = result { pendingImport = urls }
         }
         .sheet(isPresented: Binding(get: { !pendingImport.isEmpty }, set: { if !$0 { pendingImport = [] } })) {
-            CollectionImportSheet(urls: pendingImport) { pendingImport = [] }
+            CollectionImportSheet(urls: pendingImport, privateOrigin: fileImportPrivate) { pendingImport = [] }
         }
         .fullScreenCover(item: $playing) { video in
             if let preview = makeCollectionPreview(for: video) {
@@ -125,11 +150,14 @@ struct MovieCollectionView: View {
         }
         .trailerEditorCover(item: $newClip) { presentation in
             VideoTrailerView(items: presentation.items, service: presentation.service, mode: .trailer,
-                             keepsSelectionOrder: true, originPrivate: presentation.originPrivate)
+                             keepsSelectionOrder: true, originPrivate: presentation.originPrivate, generalMovie: true)
         }
         .alert("컬렉션 알림", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("확인", role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }
+        .sheet(isPresented: Binding(get: { memoProjectID != nil }, set: { if !$0 { memoProjectID = nil } })) {
+            if let id = memoProjectID { MovieProjectMemoSheet(projectID: id) }
+        }
         .alert("이름 변경", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("제목", text: $renameText)
             Button("취소", role: .cancel) { renaming = nil }
@@ -274,7 +302,11 @@ struct MovieCollectionView: View {
             Button(video.isPinned ? "고정 해제" : "고정", interfaceSystemImage: "pin") { store.togglePin(video.id) }
             Button("앞으로 이동", interfaceSystemImage: "arrow.up") { store.move(video.id, by: -1) }
             Button("뒤로 이동", interfaceSystemImage: "arrow.down") { store.move(video.id, by: 1) }
-            Button("포스터 선택", interfaceSystemImage: "photo") { posterTarget = video }
+            if let projectID = video.sourceProjectID, let record = projects.records[projectID],
+               PrivacyMode.isVisible(record.isPrivate) {
+                Button("작품 메모", interfaceSystemImage: "note.text") { memoProjectID = projectID }
+            }
+            Button("AI 표지 다시 고르기", interfaceSystemImage: "photo") { posterTarget = video }
             if video.isReference {
                 Button("연결 다시 확인", interfaceSystemImage: "arrow.clockwise") { Task { await store.refreshReferences(ids: [video.id]) } }
                 Button("원본 다시 선택", interfaceSystemImage: "folder") { reselectTarget = video }
@@ -309,6 +341,7 @@ private struct PosterImage: View {
 /// NAS·Google 포토·브라우저 출처는 이 화면의 선택 대상이 아니므로 참조 선택지를 내지 않는다.
 private struct CollectionImportSheet: View {
     let urls: [URL]
+    let privateOrigin: Bool
     let onDone: () -> Void
     @State private var isWorking = false
     @State private var asReference = false
@@ -350,7 +383,7 @@ private struct CollectionImportSheet: View {
                         for url in urls {
                             let title = url.deletingPathExtension().lastPathComponent
                             let added = await MovieCollectionStore.shared.add(
-                                from: url, title: title, isImported: true, asReference: asReference)
+                                from: url, title: title, isImported: true, asReference: asReference, isPrivate: privateOrigin)
                             if added == nil {
                                 failed.append("\(url.lastPathComponent): \(MovieCollectionStore.shared.errorMessage ?? "알 수 없는 오류")")
                             }
@@ -392,16 +425,15 @@ private struct CollectionPosterPicker: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
                     ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
                         Button {
-                            MovieCollectionStore.shared.setPoster(video.id, data: candidate.data)
-                            dismiss()
+                            if MovieCollectionStore.shared.setPoster(video.id, data: candidate.data) { dismiss() }
                         } label: {
                             if let image = UIImage(data: candidate.data) {
                                 Image(uiImage: image).resizable().aspectRatio(2.0 / 3.0, contentMode: .fill)
                                     .frame(maxWidth: .infinity)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                     .overlay(alignment: .topLeading) {
-                                        if index == 0 {
-                                            Text("추천").font(.caption2.bold()).padding(4)
+                                        if index == 0 || candidates[index - 1].engine != candidate.engine {
+                                            Text(candidate.engine).font(.caption2.bold()).padding(4)
                                                 .background(PorcelainMetrics.accent, in: Capsule())
                                                 .foregroundStyle(PorcelainMetrics.onAccent).padding(4)
                                         }
@@ -418,11 +450,11 @@ private struct CollectionPosterPicker: View {
                     }
                 }
                 .padding(16)
-                Text("선명도·밝기·해상도로 점수를 매긴 추천 썸네일입니다. 직접 고른 장면이 포스터가 됩니다.")
+                Text("기기에서 얼굴·구도·선명도를 분석해 고른 장면입니다. 원하는 장면을 작품 표지로 선택하세요.")
                     .porcelainFont(.meta).foregroundStyle(PorcelainMetrics.secondary).padding(.horizontal, 16)
             }
             .background(PorcelainMetrics.paper)
-            .navigationTitle("추천 썸네일")
+            .navigationTitle("AI 표지 다시 고르기")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
@@ -437,7 +469,8 @@ private struct CollectionPosterPicker: View {
 
     private func load() async {
         isLoading = true
-        candidates = await MovieCollectionStore.shared.posterCandidates(for: video, generation: generation)
+        let next = await MovieCollectionStore.shared.posterCandidates(for: video, generation: generation, excluding: candidates)
+        if !next.isEmpty || generation == 0 { candidates = next }
         isLoading = false
     }
 }

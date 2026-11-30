@@ -414,9 +414,11 @@ struct ReceivedFilesView: View {
                 }
                 .disabled(selectedRecords.isEmpty)
 
-                Button("완료") {
-                    endSelection()
-                }
+                Button("선택 취소") { endSelection() }
+                    #if targetEnvironment(macCatalyst)
+                    .keyboardShortcut(.cancelAction)
+                    .help("파일을 변경하지 않고 선택을 해제합니다 (Esc)")
+                    #endif
             }
             .uiBarFont()
         }

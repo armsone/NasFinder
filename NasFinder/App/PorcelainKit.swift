@@ -162,7 +162,7 @@ extension View {
 /// 차지하지 않도록 테두리·표시 화살표 없이 라벨 크기만 쓰게 한다. 메뉴 항목과 동작은 그대로다.
 struct PorcelainMoreMenuLabel: View {
     private var themeRefresh = ThemeRefresh()
-    var width: CGFloat = 30
+    var width: CGFloat = 44
     var height: CGFloat = 44
 
     var body: some View {
@@ -581,6 +581,7 @@ struct PorcelainDivider: View {
 }
 
 struct PorcelainRow<Leading: View, Trailing: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     var subtitle: String? = nil
     var badge: String? = nil
@@ -634,8 +635,8 @@ struct PorcelainRow<Leading: View, Trailing: View>: View {
                     Text(subtitle)
                         .porcelainFont(.body)
                         .foregroundStyle(PorcelainMetrics.secondary)
-                        .lineLimit(subtitleLineLimit)
-                        .fixedSize(horizontal: false, vertical: subtitleLineLimit > 1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : subtitleLineLimit)
+                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize || subtitleLineLimit > 1)
                 }
             }
             Spacer(minLength: 0)
@@ -697,6 +698,7 @@ struct PorcelainStateView<Actions: View>: View {
             Text(title).porcelainFont(.bigTitle, weight: .semibold)
                 .foregroundStyle(PorcelainMetrics.graphite)
                 .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
             if let message {
                 Text(message).porcelainFont(.body).foregroundStyle(PorcelainMetrics.secondary)
                     .multilineTextAlignment(.center)
@@ -777,6 +779,7 @@ private struct PorcelainStateLabelStyle: LabelStyle {
                 .porcelainFont(.bigTitle, weight: .semibold)
                 .foregroundStyle(PorcelainMetrics.graphite)
                 .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
         }
     }
 }

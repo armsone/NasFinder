@@ -76,9 +76,11 @@ enum TrailerComposerError: LocalizedError {
     case clipUnavailable
     /// 직접 놓은 음성 해설을 읽을 수 없거나 요청한 구간이 파일에 없다. 해설 파일은 그대로 두고 성공으로 넘기지 않는다.
     case voiceUnavailable
+    case textMarkUnavailable
     var errorDescription: String? {
         switch self {
         case .clipUnavailable: return "영상 구성을 만들 수 없습니다."
+        case .textMarkUnavailable: return "작품 표시 문구를 그릴 수 없습니다."
         case .voiceUnavailable: return "음성 해설 파일을 읽을 수 없거나 정해 둔 구간이 파일에 없습니다. 해설은 그대로 보관되어 있습니다."
         }
     }
@@ -172,6 +174,38 @@ enum TrailerAdvancedComposer {
     private static func ticks(_ seconds: Double) -> Int64 { Int64((seconds * Double(timescale)).rounded()) }
     private static func time(_ ticks: Int64) -> CMTime { CMTime(value: ticks, timescale: timescale) }
 
+    /// Read compressed sample timing only. A slowed final source sample must also
+    /// be scheduled on the last output frame, or AVFoundation can end its video
+    /// track at the last input timestamp while its audio still reaches the target.
+    private static func terminalSample(asset: AVURLAsset, track: AVAssetTrack,
+                                       range: CMTimeRange) throws -> CMTimeRange {
+        let probeStart = CMTimeMaximum(range.start, range.end - CMTime(seconds: 2, preferredTimescale: timescale))
+        let starts = probeStart == range.start ? [range.start] : [probeStart, range.start]
+        for start in starts {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw TrailerComposerError.clipUnavailable }
+            reader.add(output)
+            reader.timeRange = CMTimeRange(start: start, end: range.end)
+            guard reader.startReading() else { throw reader.error ?? TrailerComposerError.clipUnavailable }
+            defer { reader.cancelReading() }
+            var latest: CMTimeRange?
+            while let sample = output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                guard pts.isNumeric, pts < range.end, latest.map({ pts > $0.start }) ?? true else { continue }
+                let duration = CMSampleBufferGetDuration(sample)
+                let end = duration.isNumeric && duration > .zero ? CMTimeMinimum(pts + duration, range.end) : range.end
+                guard end > range.start, end > pts else { continue }
+                latest = CMTimeRange(start: pts, end: end)
+            }
+            if reader.status == .failed { throw reader.error ?? TrailerComposerError.clipUnavailable }
+            if let latest { return latest }
+        }
+        throw TrailerComposerError.clipUnavailable
+    }
+
     /// 원본 소리가 합쳐질 때의 A/B 트랙 한 쌍의 음량 이벤트.
     private struct VolumeEvent {
         enum Kind { case set(Float), ramp(Float, Float, Int64) }
@@ -185,6 +219,7 @@ enum TrailerAdvancedComposer {
         music: TrailerComposerMusic?,
         voices: [TrailerComposerVoice],
         activity: [Int: AudioActivityEnvelope],
+        textMark: MovieTextMark? = nil,
         isCancelled: @MainActor () -> Bool = { Task.isCancelled }
     ) async throws -> TrailerComposed {
         guard !clips.isEmpty, renderSize.width > 0, renderSize.height > 0 else { throw TrailerComposerError.clipUnavailable }
@@ -194,6 +229,7 @@ enum TrailerAdvancedComposer {
             var asset: AVURLAsset
             var video: AVAssetTrack
             var natural: CGSize
+            var hdr: Bool
             var preferred: CGAffineTransform
             var audio: AVAssetTrack?
             var audioRange: CMTimeRange
@@ -225,7 +261,8 @@ enum TrailerAdvancedComposer {
             }
             var scene = clip.scene
             // 실제로 있는 길이(원본 시간)로 맞춘다. 시작은 그대로다.
-            scene = VideoTrailerScene(id: scene.id, start: scene.start, length: range.duration.seconds)
+            let firstSourceTime = scene.start + (clip.scene.followsMovieTime ? range.start.seconds - wanted.start.seconds : 0)
+            scene = VideoTrailerScene(id: scene.id, start: firstSourceTime, length: range.duration.seconds)
             scene.sourceID = clip.scene.sourceID
             scene.muted = clip.scene.muted
             scene.fitsFrame = clip.scene.fitsFrame
@@ -234,7 +271,23 @@ enum TrailerAdvancedComposer {
             scene.offsetY = clip.scene.offsetY
             scene.caption = clip.scene.caption
             scene.adjustments = clip.scene.adjustments
-            loaded.append(Loaded(asset: asset, video: video, natural: natural, preferred: preferred, audio: audio,
+            scene.followsMovieTime = clip.scene.followsMovieTime
+            if scene.followsMovieTime, clip.scene.outputLength > 0,
+               range.duration.seconds < clip.scene.length - 0.000001 {
+                // A container may extend past its last video sample. Use the actual
+                // visual range and its own sound for the original presentation length.
+                var adjustment = scene.adjustments ?? TrailerClipAdjustments()
+                adjustment.rate = range.duration.seconds / clip.scene.outputLength
+                adjustment.movieTimeRate = true
+                scene.adjustments = adjustment
+            }
+            let formats = try await video.load(.formatDescriptions)
+            let hdr = formats.contains { format in
+                let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+                return transfer == kCVImageBufferTransferFunction_ITU_R_2100_HLG as String ||
+                    transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+            }
+            loaded.append(Loaded(asset: asset, video: video, natural: natural, hdr: hdr, preferred: preferred, audio: audio,
                                  audioRange: audioRange, localRange: range, scene: scene))
         }
 
@@ -244,7 +297,7 @@ enum TrailerAdvancedComposer {
                              sourceLength: item.scene.length, rate: item.scene.adjustments?.rate ?? 1,
                              requestedOutgoingOverlap: item.scene.adjustments?.transition?.dissolveDuration ?? 0)
         }
-        let raw = try TrailerClipTimeMappingFactory.buildTimelineMappings(clips: inputs)
+        let raw = try TrailerClipTimeMappingFactory.buildTimelineMappings(clips: inputs, allowMovieSlowMotion: true)
         var startTicks: [Int64] = []
         var durationTicks: [Int64] = []
         var outgoingTicks: [Int64] = []
@@ -290,26 +343,52 @@ enum TrailerAdvancedComposer {
 
         // 3) 트랙을 놓는다. 영상·원본 소리는 A/B 번갈아, 정확히 같은 시각에 놓고 배속은 놓은 구간만 늘이거나 줄인다.
         let composition = AVMutableComposition()
-        var videoTracks: [AVMutableCompositionTrack] = []
+        var videoTracks: [Int: AVMutableCompositionTrack] = [:]
+        var visualTrackIDs: [CMPersistentTrackID] = []
+        let outputFrame = CMTime(value: 1, timescale: 30)
+        let frameTicks = ticks(outputFrame.seconds)
+        var terminalTrackID: CMPersistentTrackID?
         var audioTracks: [AVMutableCompositionTrack?] = [nil, nil]
-        for _ in 0..<min(2, clips.count) {
-            guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-                throw TrailerError2.exportUnavailable
-            }
-            videoTracks.append(track)
-        }
         var volumeEvents: [[VolumeEvent]] = [[], []]
         var ducking: [TrailerMusicDucking.Clip] = []
 
         for (index, item) in loaded.enumerated() {
             if isCancelled() { throw CancellationError() }
             let lane = index % 2
-            let track = videoTracks[min(lane, videoTracks.count - 1)]
+            // Keep HDR and SDR decoders on distinct tracks, including when the same
+            // editing lane is reused after a cut. The output is still our SDR canvas.
+            let visualLane = lane + (item.hdr ? 2 : 0)
+            let track: AVMutableCompositionTrack
+            if let existing = videoTracks[visualLane] { track = existing }
+            else if let added = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                track = added
+                videoTracks[visualLane] = added
+            } else { throw TrailerError2.exportUnavailable }
+            visualTrackIDs.append(track.trackID)
             let start = time(startTicks[index])
             let rate = item.scene.adjustments?.rate ?? 1
             try track.insertTimeRange(item.localRange, of: item.video, at: start)
             if rate != 1 {
                 track.scaleTimeRange(CMTimeRange(start: start, duration: item.localRange.duration), toDuration: time(durationTicks[index]))
+            }
+            if index == loaded.count - 1, item.scene.followsMovieTime, !clips[index].isStill, rate < 1,
+               durationTicks[index] - incomingTicks[index] > frameTicks {
+                let sample = try terminalSample(asset: item.asset, track: item.video, range: item.localRange)
+                let sampleStart = CMTimeMaximum(sample.start, item.localRange.start)
+                let end = time(startTicks[index] + durationTicks[index])
+                let anchor = CMTimeRange(start: end - outputFrame, duration: outputFrame)
+                let source = CMTimeRange(start: sampleStart, duration: CMTimeMinimum(outputFrame, sample.end - sampleStart))
+                guard let terminal = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw TrailerError2.exportUnavailable
+                }
+                // An independent track is necessary: AVFoundation coalesces a
+                // repeated sample on the same track and still drops the tail.
+                track.removeTimeRange(anchor)
+                try terminal.insertTimeRange(source, of: item.video, at: anchor.start)
+                if source.duration != outputFrame {
+                    terminal.scaleTimeRange(CMTimeRange(start: anchor.start, duration: source.duration), toDuration: outputFrame)
+                }
+                terminalTrackID = terminal.trackID
             }
             guard let audio = item.audio else { continue }
             let overlap = CMTimeRangeGetIntersection(item.localRange, otherRange: item.audioRange)
@@ -362,7 +441,7 @@ enum TrailerAdvancedComposer {
             let item = loaded[index]
             let adjustments = item.scene.adjustments
             return TrailerCompositionLayer(
-                sourceTrackID: videoTracks[min(index % 2, videoTracks.count - 1)].trackID,
+                sourceTrackID: visualTrackIDs[index], localSourceURL: item.asset.url, localSourceStart: item.localRange.start.seconds,
                 mapping: mappings[index], baseTransform: baseTransform(index),
                 colorAdjustment: adjustments?.color,
                 keyframes: adjustments?.keyframes ?? [],
@@ -374,12 +453,12 @@ enum TrailerAdvancedComposer {
             var start: Double
             var end: Double
             var bitmap: TrailerTightCaption
-            var trackID: CMPersistentTrackID
+            var trackID: CMPersistentTrackID?
         }
         var cueSpecs: [CueSpec] = []
         for index in loaded.indices where !clips[index].isCard {
             let item = loaded[index]
-            let trackID = videoTracks[min(index % 2, videoTracks.count - 1)].trackID
+            let trackID = visualTrackIDs[index]
             let cues = item.scene.adjustments?.cues ?? []
             // 직접 넣은 클립 자막은 시간별 자막이 생겨도 사라지지 않는다: 그 클립 길이만큼 계속 그린다.
             if let caption = item.scene.caption, !caption.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -395,6 +474,19 @@ enum TrailerAdvancedComposer {
                 cueSpecs.append(CueSpec(start: mapped.outputStart, end: mapped.outputEnd, bitmap: bitmap, trackID: trackID))
             }
         }
+        if let caption = textMark?.caption {
+            guard let bitmap = TrailerCaptionBitmapCache.bitmap(for: caption, renderSize: renderSize) else {
+                throw TrailerComposerError.textMarkUnavailable
+            }
+            let end = clips.last?.isCard == true && clips.last?.scene.sourceID == -2
+                ? mappings.last?.outputStart ?? 0 : Double(totalTicks) / Double(timescale)
+            cueSpecs.append(CueSpec(start: 0, end: end, bitmap: bitmap, trackID: nil))
+        }
+        if let logo = textMark?.logo, logo.isVisible {
+            guard let rendered = logo.bitmap(in: renderSize) else { throw TrailerComposerError.textMarkUnavailable }
+            let placed = TrailerTightCaption(image: rendered.image, topLeftRect: rendered.frame)
+            cueSpecs.append(CueSpec(start: 0, end: Double(totalTicks) / Double(timescale), bitmap: placed, trackID: nil))
+        }
         func cues(in range: Range<Double>) -> [TrailerBitmapCaptionCue] {
             cueSpecs.filter { $0.start < range.upperBound && $0.end > range.lowerBound }.map { spec in
                 let top = spec.bitmap.topLeftRect
@@ -405,16 +497,31 @@ enum TrailerAdvancedComposer {
         }
 
         var instructions: [TrailerVideoCompositionInstruction] = []
-        func append(_ from: Int64, _ to: Int64, layers: [TrailerCompositionLayer], dissolve: Double = 0) {
+        func append(_ from: Int64, _ to: Int64, layers: [TrailerCompositionLayer], dissolve: Double = 0,
+                    remapCaptionFrom: CMPersistentTrackID? = nil) {
             guard to > from else { return }
             let range = Double(from) / Double(timescale)..<Double(to) / Double(timescale)
+            var captions = cues(in: range)
+            if let remapCaptionFrom {
+                for index in captions.indices where captions[index].layerTrackID == remapCaptionFrom {
+                    captions[index].layerTrackID = layers.first?.sourceTrackID
+                }
+            }
             instructions.append(TrailerVideoCompositionInstruction(
                 timeRange: CMTimeRange(start: time(from), duration: time(to - from)), renderSize: renderSize,
-                layers: layers, captionCues: cues(in: range), transitionDuration: dissolve))
+                layers: layers, captionCues: captions, transitionDuration: dissolve))
         }
         for index in loaded.indices {
-            append(startTicks[index] + incomingTicks[index], startTicks[index] + durationTicks[index] - outgoingTicks[index],
-                   layers: [layer(index)])
+            let from = startTicks[index] + incomingTicks[index]
+            let to = startTicks[index] + durationTicks[index] - outgoingTicks[index]
+            if index == loaded.count - 1, let terminalTrackID {
+                append(from, to - frameTicks, layers: [layer(index)])
+                var terminalLayer = layer(index)
+                terminalLayer.sourceTrackID = terminalTrackID
+                append(to - frameTicks, to, layers: [terminalLayer], remapCaptionFrom: visualTrackIDs[index])
+            } else {
+                append(from, to, layers: [layer(index)])
+            }
             if index + 1 < loaded.count, outgoingTicks[index] > 0 {
                 append(startTicks[index + 1], startTicks[index] + durationTicks[index],
                        layers: [layer(index), layer(index + 1)], dissolve: Double(outgoingTicks[index]) / Double(timescale))
@@ -425,7 +532,7 @@ enum TrailerAdvancedComposer {
 
         // 5) 음성 해설: 출력 시간에 놓는 독립 레인. 영상 배속과 무관하다.
         var voiceParameters: [AVMutableAudioMixInputParameters] = []
-        for voice in voices {
+        for voice in voices where !voice.take.outsideMovie {
             if isCancelled() { throw CancellationError() }
             // 해설은 직접 정한 요청이다: 읽지 못하거나 요청 구간이 파일에 없으면 조용히 빼지 않고 오류로 알린다.
             guard let placement = voice.take.effectivePlacement(projectDuration: Double(totalTicks) / Double(timescale)) else {
@@ -505,7 +612,7 @@ enum TrailerAdvancedComposer {
         let videoComposition = AVMutableVideoComposition()
         videoComposition.customVideoCompositorClass = TrailerVisualCompositor.self
         videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+        videoComposition.frameDuration = outputFrame
         videoComposition.instructions = instructions
 
         return TrailerComposed(composition: composition, videoComposition: videoComposition, audioMix: mix,
@@ -523,7 +630,7 @@ extension TrailerAdvancedComposer {
                              sourceLength: max(0.001, segment.length), rate: segment.rate,
                              requestedOutgoingOverlap: segment.adjustments?.transition?.dissolveDuration ?? 0)
         }
-        guard let maps = try? TrailerClipTimeMappingFactory.buildTimelineMappings(clips: inputs) else { return segments }
+        guard let maps = try? TrailerClipTimeMappingFactory.buildTimelineMappings(clips: inputs, allowMovieSlowMotion: true) else { return segments }
         var result = segments
         for index in result.indices { result[index].incomingOverlap = maps[index].incomingOverlap }
         return result
@@ -707,6 +814,7 @@ final class TrailerAdvancedPreviewDriver: ObservableObject {
                 // 사진은 논리 사진 시간 0부터 시작하는 정지 클립이다.
                 var scene = VideoTrailerScene(id: index, start: source.isImage ? 0 : segment.start, length: segment.length)
                 scene.sourceID = id
+                scene.followsMovieTime = segment.followsMovieTime
                 scene.muted = segment.muted
                 scene.fitsFrame = segment.fitsFrame
                 scene.offsetX = segment.offsetX
@@ -746,7 +854,7 @@ final class TrailerAdvancedPreviewDriver: ObservableObject {
         }
         heldAssets = held
         return try await TrailerAdvancedComposer.build(clips: clips, renderSize: size, music: musicInput,
-                                                       voices: input.voices, activity: envelopes)
+                                                       voices: input.voices, activity: envelopes, textMark: input.textMark)
     }
 
     /// 타임라인 시계를 이 플레이어에 맞춘다(33ms마다). 재생 중이면 플레이어 위치를 시계에 쓰고,
@@ -771,9 +879,16 @@ final class TrailerAdvancedPreviewDriver: ObservableObject {
             let now = player.currentTime().seconds
             if now >= total - 0.03 {
                 player.pause()
-                bridge.currentSeconds = total
-                bridge.isPlaying = false
-                lastPublished = total
+                if bridge.repeatsMovie {
+                    seek(0)
+                    bridge.currentSeconds = 0
+                    lastPublished = 0
+                    player.play()
+                } else {
+                    bridge.currentSeconds = total
+                    bridge.isPlaying = false
+                    lastPublished = total
+                }
             } else if now.isFinite {
                 bridge.currentSeconds = now
                 lastPublished = now

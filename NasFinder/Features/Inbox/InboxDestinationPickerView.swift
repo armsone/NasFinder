@@ -22,12 +22,14 @@ struct InboxDestinationPickerView: View {
             InboxDestinationFolderView(
                 path: nil,
                 displayName: "폰하드",
+                actionTitle: onPickDestination != nil ? "이 폴더 선택" : operation?.kind == .move ? "이 폴더로 이동" : "이 폴더에 복사",
+                itemCount: operation?.records.count,
                 inboxStore: inboxStore,
                 excludedPaths: excludedPaths,
                 isWorking: $isWorking,
                 onChoose: performOperation
             )
-            .navigationTitle(title ?? (operation?.kind == .move ? "이동" : "복사"))
+            .navigationTitle(title ?? (operation?.kind == .move ? "이동할 폴더" : "복사할 폴더"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -89,6 +91,8 @@ private struct DestinationFolderOption: Identifiable {
 private struct InboxDestinationFolderView: View {
     let path: String?
     let displayName: String
+    let actionTitle: String
+    let itemCount: Int?
     @ObservedObject var inboxStore: SharedInboxStore
     let excludedPaths: Set<String>
     @Binding var isWorking: Bool
@@ -106,7 +110,7 @@ private struct InboxDestinationFolderView: View {
                 ContentUnavailableView {
                     Label("하위 폴더가 없습니다", interfaceSystemImage: "folder")
                 } description: {
-                    Text("아래 버튼으로 이 폴더를 선택할 수 있습니다.")
+                    Text("현재 위치는 \(displayName)입니다.")
                 }
             } else {
                 ForEach(folderOptions) { option in
@@ -114,6 +118,8 @@ private struct InboxDestinationFolderView: View {
                         InboxDestinationFolderView(
                             path: option.path,
                             displayName: option.name,
+                            actionTitle: actionTitle,
+                            itemCount: itemCount,
                             inboxStore: inboxStore,
                             excludedPaths: excludedPaths,
                             isWorking: $isWorking,
@@ -173,7 +179,7 @@ private struct InboxDestinationFolderView: View {
                 Button {
                     onChoose(path)
                 } label: {
-                    Label("이 폴더를 선택", interfaceSystemImage: "checkmark.circle.fill")
+                    Label(itemCount.map { "\($0)개 항목 " + actionTitle } ?? actionTitle, interfaceSystemImage: "checkmark.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PorcelainProminentButtonStyle())

@@ -175,8 +175,8 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: "홈"
         case .workbench: "작업대"
-        case .finder: "파인더"
-        case .video: "만들기"
+        case .finder: "파일 찾기"
+        case .video: "영화 만들기"
         case .tools: "도구"
         case .settings: "설정"
         }
@@ -354,7 +354,10 @@ struct ShellWorkbenchToolbarButton: View {
         if let entry {
             let count = workbench.pockets.reduce(0) { $0 + $1.entries.count }
             Button(action: entry.open) {
-                InterfaceToolbarIcon(systemName: AppTab.workbench.iconName)
+                HStack(spacing: 2) {
+                    InterfaceIcon(systemName: AppTab.workbench.iconName, size: 19)
+                    Text("작업대").porcelainFont(.body).lineLimit(1)
+                }.padding(.horizontal, 5).frame(minHeight: 44)
                     .overlay(alignment: .topTrailing) {
                         if count > 0 {
                             Text("\(min(count, 99))")
@@ -409,9 +412,12 @@ struct ShellSidebarRow: View {
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction(.default, action)
+                .help(title)
         } else {
             Button(action: action) { item }
                 .buttonStyle(.plain)
+                .keyboardShortcut(shortcut)
+                .help(title)
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
@@ -480,6 +486,17 @@ struct AppShellView: View {
     @ObservedObject private var privacy = PrivacyMode.shared
     @ObservedObject private var router = AppShellRouter.shared
     @ObservedObject private var sidebarOrder = SidebarOrderStore.shared
+
+    #if targetEnvironment(macCatalyst)
+    private var macWindowNavigation: MacWindowNavigation? {
+        guard router.hostedEditor == nil, !workbenchSheetPresented else { return nil }
+        return MacWindowNavigation { destination in
+            if destination == .workbench { showWorkbench() }
+            else if destination == .home && selected == .home { homeResetToken += 1 }
+            else { selectedRaw = destination.rawValue }
+        }
+    }
+    #endif
 
     /// 앱을 새로 실행하면 모든 기기에서 항상 홈이다. 이전 위치·상세·플레이어를 복원해 먼저 보여 주지 않는다.
     private static var initialTab: AppTab { .home }
@@ -559,6 +576,9 @@ struct AppShellView: View {
                 if wide { workbenchSheetPresented = false }
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .focusedSceneValue(\.nasFinderWindowNavigation, macWindowNavigation)
+        #endif
         // 모드가 바뀌면 화면 트리를 새로 만든다: 열린 시트·선택·탐색 스택·검색어가 비워져 숨겨진 내용이 남지 않는다.
         .background(PorcelainMetrics.paper.ignoresSafeArea())
         .sheet(isPresented: $workbenchSheetPresented) {
@@ -586,7 +606,7 @@ struct AppShellView: View {
         }
         // 편집기 레일에서 다른 탭을 눌렀을 때: 편집은 보관된 채 해당 탭으로 이동한다.
         // 예전 작업대 탭 요청(.workbench)은 넓은 창에서 오른쪽 작업대를, 좁은 창에서 작업대 시트를 연다.
-        .onChange(of: router.request) { _, tab in
+        .onChange(of: router.request, initial: true) { _, tab in
             guard let tab else { return }
             router.request = nil
             if tab == .workbench {
@@ -720,10 +740,10 @@ struct AppShellView: View {
             }
             Spacer()
             ByungkiThemeControlButton(selectedThemeRawValue: $selectedThemeRawValue)
-            Button {
-                router.request = .workbench
-            } label: {
-                InterfaceIcon(systemName: "tray.2", size: 18)
+            Button(action: showWorkbench) {
+                Label("작업대", systemImage: "tray.2")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("작업대")
@@ -757,6 +777,7 @@ struct AppShellView: View {
         ShellSidebarRow(title: "미디어 고르기", icon: "photo.on.rectangle.angled",
                         isSelected: current == .video && router.videoHubChild == .mediaPicker,
                         showsTitle: showsTitle) {
+            railPopoverTab = nil
             router.openVideoPicker(.trailer)
         }
         .accessibilityHint("영상 만들기용 미디어 고르기 화면을 엽니다.")
@@ -1206,7 +1227,8 @@ struct AppShellView: View {
                 } label: {
                     VStack(spacing: 2) {
                         InterfaceIcon(systemName: tab.iconName, size: 26)
-                        Text(tab.title).porcelainFont(.favorite)
+                        Text(tab.title).porcelainFont(.favorite, weight: isActive ? .semibold : .regular)
+                            .multilineTextAlignment(.center)
                     }
                     .foregroundStyle(isActive ? PorcelainMetrics.accent : PorcelainMetrics.secondary)
                     .frame(maxWidth: .infinity, minHeight: 49)
@@ -1214,6 +1236,7 @@ struct AppShellView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
+                .accessibilityIdentifier("shell.tab." + tab.rawValue)
                 .accessibilityAddTraits(isActive ? .isSelected : [])
                 .modifier(PrivacyToolsLongPress(enabled: tab == .settings, fired: $settingsLongPressFired))
             }
@@ -1275,6 +1298,7 @@ private extension View {
     /// 선택되지 않은 탭도 트리에 남겨 상태를 보존하되, 보이지 않고 눌리지 않게 한다.
     func tabLayer(_ isActive: Bool) -> some View {
         opacity(isActive ? 1 : 0)
+            .disabled(!isActive)
             .allowsHitTesting(isActive)
             .accessibilityHidden(!isActive)
             .zIndex(isActive ? 1 : 0)
@@ -1290,7 +1314,8 @@ private extension View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: action) {
-                        Label("뒤로", systemImage: "chevron.backward")
+                        Label("도구", systemImage: "chevron.backward")
+                            .labelStyle(.titleAndIcon).frame(minHeight: 44)
                     }
                     .accessibilityLabel("도구로 돌아가기")
                 }

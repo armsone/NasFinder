@@ -364,6 +364,13 @@ struct RemotePreviewView: View {
         }
     }
 
+    private var previewCloseLabel: some View {
+        Label("닫기", systemImage: "xmark")
+            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 9).frame(minHeight: 44)
+            .background(.black.opacity(0.45), in: Capsule())
+    }
+
     private func updateScreenAwakeActivity() {
         if viewModel.isPlaying
             && (viewModel.currentItem.isImage || viewModel.currentItem.isVideo) {
@@ -881,7 +888,7 @@ struct RemotePreviewView: View {
                         Button {
                             closePreview()
                         } label: {
-                            SharedPlayerCircleLabel(systemImage: "xmark")
+                            previewCloseLabel
                         }
                         .accessibilityLabel("미리보기 닫기")
 
@@ -917,7 +924,7 @@ struct RemotePreviewView: View {
                     Button {
                         closePreview()
                     } label: {
-                        SharedPlayerCircleLabel(systemImage: "xmark")
+                        previewCloseLabel
                     }
                     .accessibilityLabel("미리보기 닫기")
                     .layoutPriority(1)

@@ -305,7 +305,7 @@ struct WorkbenchPocketView: View {
         .navigationDestination(isPresented: $isFinderPresented) { WorkbenchFinderSourcePage(pocketID: pocketID) }
         .trailerEditorCover(item: $editor, onDismiss: { run.finish() }) { presentation in
             VideoTrailerView(items: presentation.items, service: presentation.service, mode: presentation.mode,
-                             keepsSelectionOrder: false, originPrivate: presentation.originPrivate)
+                             keepsSelectionOrder: false, originPrivate: presentation.originPrivate, generalMovie: true)
                 .environmentObject(inboxStore)
         }
         .onChange(of: run.phase) { _, phase in
@@ -330,8 +330,8 @@ struct WorkbenchPocketView: View {
         } message: {
             Text("'\(capturedRemovalPocketName)' 포켓에서 참조 \(capturedRemovalCount)개만 지웁니다. 사진·영상 원본과 앱에 있던 기존 복사본은 지워지지 않습니다.")
         }
-        .confirmationDialog("선택한 재료를 삭제할까요?", isPresented: $isDeleteSelectedConfirmationPresented, titleVisibility: .visible) {
-            Button("선택한 재료 삭제", role: .destructive) { confirmBatchRemoval() }
+        .confirmationDialog("선택한 항목을 이 포켓에서 뺄까요?", isPresented: $isDeleteSelectedConfirmationPresented, titleVisibility: .visible) {
+            Button("포켓에서 빼기", role: .destructive) { confirmBatchRemoval() }
             Button("취소", role: .cancel) { capturedRemovalIDs = [] }
         } message: {
             Text("'\(capturedRemovalPocketName)' 포켓에서 선택한 참조 \(capturedRemovalCount)개만 지웁니다. 사진·영상 원본과 기존 복사본은 지워지지 않습니다.")
@@ -371,7 +371,11 @@ struct WorkbenchPocketView: View {
             if pocket.entries.isEmpty {
                 PorcelainStateView(
                     systemImage: "nf.pocket", title: "비어 있는 포켓입니다",
-                    message: "담기에서 파일이나 폴더를 골라 이 포켓에 담으세요. 원본은 그대로 보관됩니다.")
+                    message: "같이 쓸 사진과 파일을 여기에 모아 두세요.") {
+                        Button("파일 찾아 담기") { isFinderPresented = true }
+                            .buttonStyle(PorcelainProminentButtonStyle())
+                            .disabled(store.isReadOnly || run.isBusy)
+                    }
             } else {
                 List {
                     ForEach(pocket.entries) { entry in
@@ -436,7 +440,7 @@ struct WorkbenchPocketView: View {
                 .disabled(run.isBusy)
                 if !selected.isEmpty {
                     let visibleSelected = pocket.entries.filter { $0.isVisibleNow && selected.contains($0.id) }
-                    Button("선택한 재료 삭제 (\(visibleSelected.count)개)", interfaceSystemImage: "trash", role: .destructive) {
+                    Button("선택한 \(visibleSelected.count)개를 포켓에서 빼기", interfaceSystemImage: "minus.circle", role: .destructive) {
                         guard !run.isBusy else { return }
                         capturedRemovalIDs = Set(visibleSelected.map(\.id))
                         capturedRemovalCount = visibleSelected.count
@@ -570,6 +574,10 @@ struct WorkbenchView: View {
     @State private var path: [UUID] = []
     @State private var isCreating = false
     @State private var newName = ""
+    #if targetEnvironment(macCatalyst)
+    @State private var newPocketError: String?
+    @FocusState private var pocketNameFocused: Bool
+    #endif
     @State private var renaming: WorkbenchPocket?
     @State private var renameText = ""
     @State private var deleting: WorkbenchPocket?
@@ -602,10 +610,28 @@ struct WorkbenchView: View {
                         .padding(ui(10)).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !unreferencedShares.isEmpty { shareBanner }
+                #if targetEnvironment(macCatalyst)
+                if isCreating {
+                    newPocketForm
+                } else if embeddedClose == nil && !store.pockets.isEmpty && !store.isReadOnly {
+                    HStack(spacing: 8) {
+                        Text("포켓 \(store.pockets.count)개")
+                            .porcelainFont(.meta).foregroundStyle(PorcelainMetrics.secondary)
+                        Spacer()
+                        Button("새 포켓", systemImage: "plus") { newName = ""; isCreating = true }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("새 포켓")
+                    }
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+                }
+                #endif
                 if store.pockets.isEmpty && !store.isReadOnly {
                     PorcelainStateView(
                         systemImage: "tray.2", title: "작업대가 비어 있습니다",
-                        message: "포켓을 만들어 영상 제작이나 미디어 전송에 쓸 파일을 담으세요. 원본은 그대로 보관됩니다.")
+                        message: "같이 쓰려는 사진과 파일을 포켓에 모아 두세요.") {
+                            Button("첫 포켓 만들기") { newName = ""; isCreating = true }
+                                .buttonStyle(PorcelainProminentButtonStyle())
+                        }
                 } else {
                     pocketList
                 }
@@ -616,15 +642,17 @@ struct WorkbenchView: View {
             .toolbar {
                 if path.isEmpty, embeddedClose == nil, let rootBack {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: rootBack) { Image(interfaceSystemName: "chevron.left", pointSize: 20, tintable: true) }
+                        Button(action: rootBack) { Label("뒤로", systemImage: "chevron.backward").labelStyle(.titleAndIcon) }
                             .accessibilityLabel("뒤로")
                     }
                 }
+                #if !targetEnvironment(macCatalyst)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { newName = ""; isCreating = true } label: { InterfaceToolbarIcon(systemName: "plus") }
                         .disabled(store.isReadOnly)
                         .accessibilityLabel("새 포켓")
                 }
+                #endif
             }
             .phoneRootHeader("작업대", enabled: PhoneRootHeaderPolicy.isEnabled(usesShellSidebar: usesShellSidebar)) {
                 Button { newName = ""; isCreating = true } label: { InterfaceToolbarIcon(systemName: "plus") }
@@ -639,11 +667,13 @@ struct WorkbenchView: View {
             .navigationDestination(for: UUID.self) { WorkbenchPocketView(pocketID: $0) }
         }
         .workbenchAddSheet($shareRequest)
+        #if !targetEnvironment(macCatalyst)
         .alert("새 포켓", isPresented: $isCreating) {
             TextField("포켓 이름", text: $newName)
             Button("취소", role: .cancel) {}
             Button("만들기") { create() }
         }
+        #endif
         .alert("포켓 이름 바꾸기", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("포켓 이름", text: $renameText)
             Button("취소", role: .cancel) { renaming = nil }
@@ -870,10 +900,45 @@ struct WorkbenchView: View {
 
     // MARK: 동작
 
+    #if targetEnvironment(macCatalyst)
+    private var newPocketForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("새 포켓 만들기").porcelainFont(.section).accessibilityAddTraits(.isHeader)
+            TextField("포켓 이름", text: $newName)
+                .textFieldStyle(.roundedBorder)
+                .focused($pocketNameFocused)
+                .onSubmit { if canCreatePocket { create() } }
+            if let newPocketError {
+                Text(newPocketError).porcelainFont(.body).foregroundStyle(PorcelainMetrics.danger)
+            }
+            HStack {
+                Button("취소") { isCreating = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("포켓 만들기") { create() }
+                    .buttonStyle(PorcelainProminentButtonStyle())
+                    .disabled(!canCreatePocket)
+            }
+        }
+        .padding(12)
+        .onAppear { newPocketError = nil; pocketNameFocused = true }
+    }
+
+    private var canCreatePocket: Bool {
+        !store.isReadOnly && !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    #endif
+
     private func create() {
         switch store.createPocket(named: newName) {
-        case .success(let id): path = [id]
-        case .failure(let error): notice = error.localizedDescription
+        case .success(let id):
+            isCreating = false
+            path = [id]
+        case .failure(let error):
+            #if targetEnvironment(macCatalyst)
+            newPocketError = error.localizedDescription
+            #else
+            notice = error.localizedDescription
+            #endif
         }
     }
 

@@ -180,7 +180,7 @@ struct PhotoTransferReceiverSheet: View {
                 Text("\(peerPlatform.title) 기기와 연결되었습니다.")
                     .font(.ui(.headline))
                 if session.transferFinished {
-                    Text("\(session.receivedFileCount)개 받기 완료")
+                    Text("이 기기의 사진 보관함에 \(session.receivedFileCount)개 저장됨")
                         .font(.ui(.subheadline).weight(.semibold))
                         .foregroundStyle(PorcelainMetrics.accent)
                     if session.unverifiedSavedCount > 0 {
@@ -447,7 +447,7 @@ struct PhotoTransferSenderSheet: View {
                     }
                     .frame(maxWidth: MacUIScale.isMac ? .infinity : ui(280))
                 } else {
-                    Button(scopedPositions == nil ? "4 보내기 · \(sources.count)개" : "새로 보내기 · \(sendItems.count)개") {
+                    Button(scopedPositions == nil ? "\(sources.count)개 보내기" : "새로 보내기 · \(sendItems.count)개") {
                         session.send(items: sendItems)
                     }
                     .buttonStyle(PorcelainProminentButtonStyle())

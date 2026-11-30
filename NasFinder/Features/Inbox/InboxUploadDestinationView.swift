@@ -7,6 +7,7 @@ struct InboxUploadDestinationView: View {
     @EnvironmentObject private var connectionStore: ConnectionStore
 
     @StateObject private var operationCoordinator = FileOperationCoordinator()
+    @State private var addingConnection = false
     private var themeRefresh = ThemeRefresh()
 
     let sources: [LocalUploadSource]
@@ -28,7 +29,10 @@ struct InboxUploadDestinationView: View {
                     ContentUnavailableView {
                         Label("연결된 NAS가 없습니다", interfaceSystemImage: "externaldrive.badge.plus")
                     } description: {
-                        Text("먼저 NasFinder에 NAS(Synology·SFTP·SMB·WebDAV·FTP) 연결을 추가해 주세요.")
+                        Text("파일을 보낼 서버를 먼저 연결하세요.")
+                    } actions: {
+                        Button("서버 연결 추가") { addingConnection = true }
+                            .buttonStyle(PorcelainProminentButtonStyle())
                     }
                 } else {
                     List(connectionStore.connections) { connection in
@@ -65,6 +69,9 @@ struct InboxUploadDestinationView: View {
             }
         }
         .interactiveDismissDisabled(operationCoordinator.isWorking)
+        .sheet(isPresented: $addingConnection) {
+            NavigationStack { AddConnectionView().environmentObject(connectionStore) }
+        }
     }
 
     private func completeUpload() {

@@ -104,7 +104,12 @@ enum VideoTrailerPhotoQuality {
         for items: [(id: Int, measurement: Measurement?)],
         dinoEmbeddings: [Int: [Float]]? = nil
     ) -> [Int: Double] {
-        guard !items.isEmpty else { return [:] }
+        planningGroups(for: items, dinoEmbeddings: dinoEmbeddings).ratios
+    }
+
+    static func planningGroups(for items: [(id: Int, measurement: Measurement?)],
+                               dinoEmbeddings: [Int: [Float]]?) -> (ratios: [Int: Double], groups: [Int: Int]) {
+        guard !items.isEmpty else { return ([:], [:]) }
         let effectiveDinoEmbeddings = Self.validatedEmbeddings(dinoEmbeddings, for: items)
         var baseRatio: [Int: Double] = [:]
         for item in items where item.measurement == nil {
@@ -146,6 +151,12 @@ enum VideoTrailerPhotoQuality {
         // (quality) photo of the two is dampened, so the group's representative always
         // keeps its own full quality-ranked weight.
         var closeness: [Int: Double] = [:]
+        var parent: [Int: Int] = [:]
+        func root(_ id: Int) -> Int {
+            var root = id
+            while let next = parent[root], next != root { root = next }
+            return root
+        }
         for lhs in fingerprinted {
             for rhs in fingerprinted where rhs.id != lhs.id {
                 guard let lhsBase = baseRatio[lhs.id], let rhsBase = baseRatio[rhs.id] else { continue }
@@ -161,6 +172,9 @@ enum VideoTrailerPhotoQuality {
                           distance <= VideoTrailerPhotoSimilarityGate.maximumCosineDistance
                     else { continue }
                 }
+                let a = root(lhs.id), b = root(rhs.id)
+                parent[max(a, b)] = min(a, b)
+                parent[min(a, b)] = min(a, b)
                 closeness[lhs.id] = max(closeness[lhs.id] ?? 0, similarity)
             }
         }
@@ -169,7 +183,7 @@ enum VideoTrailerPhotoQuality {
             guard let similarity = closeness[id], similarity > 0 else { result[id] = base; continue }
             result[id] = max(extremeDuplicateFloorRatio, base * (1 - similarity))
         }
-        return result
+        return (result, Dictionary(uniqueKeysWithValues: parent.keys.map { ($0, root($0)) }))
     }
 
     /// Validates the whole supplied map at once — ids unique, keyset an exact match to

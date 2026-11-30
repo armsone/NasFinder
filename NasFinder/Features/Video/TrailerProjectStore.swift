@@ -140,6 +140,13 @@ struct TrailerEditScene: Codable, Equatable, Identifiable, Sendable {
     /// 결과 영상에서 빠지지만 목록에는 남는다. 삭제와 다르다.
     var excluded = false
     /// 사용자가 아니라 정한 전체 길이·음악 길이(예산)에 맞추느라 뺀 장면(`excluded`도 참). 다음 예산 변경 때 먼저 되돌린다.
+    var groupExcluded: Bool? = nil
+    var batchRange: String? = nil
+    var batchWindows: [MovieBatchWindow]? = nil
+    /// 전체 시간을 직접 맞춘 목록은 음악 맞춤에서 두 번 잘라내지 않는다. 개별 클립은 계속 자동 조정할 수 있다.
+    var chosenMovieTime: Bool? = nil
+    /// 이 시트의 하이라이트가 제외한 장면만 다음 시간 제안의 후보로 되돌린다.
+    var movieHighlightOmitted: Bool? = nil
     var budgetExcluded = false
     /// 이 장면의 원본 소리만 끈다(전역 음악과 별개).
     var muted = false
@@ -169,7 +176,7 @@ struct TrailerEditScene: Codable, Equatable, Identifiable, Sendable {
 
     /// 자동 길이·박자·추천이 start/length/동작 구간을 바꾸면 안 되는지. 직접 트림·분할한 창만 통째로 고정된다.
     /// 직접 놓은 자막 구간·키프레임은 창 전체를 고정하지 않고 `anchorRange`로 자동 맞춤이 지켜야 할 하드 구간만 만든다.
-    var timingProtected: Bool { automationProtected || manual.contains(.timing) }
+    var timingProtected: Bool { automationProtected || manual.contains(.timing) || batchRange != nil }
     /// 자동 맞춤이 창을 줄이거나 옮겨도 남겨야 할 원본 구간: 동작 구간과, 현재 창 안의 직접 놓은 자막·키프레임 앵커의 합.
     var protectedSpan: (start: Double, end: Double)? {
         var span: (start: Double, end: Double)?
@@ -189,10 +196,10 @@ struct TrailerEditScene: Codable, Equatable, Identifiable, Sendable {
     /// 직접 고친 소리·화면 구성·자막이 있는지(출력에서 장면이 빠지면 그 작업이 사라진다).
     var hasManualContent: Bool { automationProtected || !manual.isDisjoint(with: .content) }
     /// 직접 편집 흔적이 전혀 없는 장면. 예산이 모자랄 때 통째로 뺄 수 있는 것은 이런 장면뿐이다.
-    var isPureAutomatic: Bool { !automationProtected && manual.isEmpty }
+    var isPureAutomatic: Bool { !automationProtected && manual.isEmpty && batchRange == nil }
 
     enum CodingKeys: String, CodingKey {
-        case id, sourceID, start, length, excluded, budgetExcluded, muted, fitsFrame, volume, offsetX, offsetY, caption, actionStart, actionEnd, automationProtected, manual, adjustments
+        case id, sourceID, start, length, excluded, chosenMovieTime, movieHighlightOmitted, budgetExcluded, groupExcluded, batchRange, batchWindows, muted, fitsFrame, volume, offsetX, offsetY, caption, actionStart, actionEnd, automationProtected, manual, adjustments
     }
 }
 
@@ -205,8 +212,13 @@ extension TrailerEditScene {
         start = try c.decode(Double.self, forKey: .start)
         length = try c.decode(Double.self, forKey: .length)
         excluded = try c.decodeIfPresent(Bool.self, forKey: .excluded) ?? false
+        chosenMovieTime = try c.decodeIfPresent(Bool.self, forKey: .chosenMovieTime)
+        movieHighlightOmitted = try c.decodeIfPresent(Bool.self, forKey: .movieHighlightOmitted)
         let budgetFlag = try c.decodeIfPresent(Bool.self, forKey: .budgetExcluded) ?? false
         budgetExcluded = excluded && budgetFlag
+        groupExcluded = try c.decodeIfPresent(Bool.self, forKey: .groupExcluded)
+        batchRange = try c.decodeIfPresent(String.self, forKey: .batchRange)
+        batchWindows = try c.decodeIfPresent([MovieBatchWindow].self, forKey: .batchWindows)
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         fitsFrame = try c.decodeIfPresent(Bool.self, forKey: .fitsFrame) ?? false
         volume = min(1, max(0, try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1))
@@ -246,6 +258,7 @@ struct TrailerTitleCard: Codable, Equatable, Sendable {
     /// 제목/부제목 개별 스타일. 둘 다 nil이면 기존의 본편 자막 서체 또는 기본 서체 경로로 중앙 결합 렌더링된다.
     var titleStyle: TrailerCaption?
     var subtitleStyle: TrailerCaption?
+    var travelEnding: MovieTravelEnding? = nil
 
     init(
         isEnabled: Bool = false,
@@ -273,7 +286,7 @@ struct TrailerTitleCard: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case isEnabled, title, subtitle, duration, usesFirstOrLastImage, backgroundSourceID, backgroundTimestamp, usesBodyTypography
-        case titleStyle, subtitleStyle
+        case titleStyle, subtitleStyle, travelEnding
     }
 
     init(from decoder: Decoder) throws {
@@ -289,6 +302,7 @@ struct TrailerTitleCard: Codable, Equatable, Sendable {
         usesBodyTypography = try c.decodeIfPresent(Bool.self, forKey: .usesBodyTypography) ?? false
         titleStyle = try c.decodeIfPresent(TrailerCaption.self, forKey: .titleStyle)
         subtitleStyle = try c.decodeIfPresent(TrailerCaption.self, forKey: .subtitleStyle)
+        travelEnding = try c.decodeIfPresent(MovieTravelEnding.self, forKey: .travelEnding)
     }
 }
 
@@ -316,6 +330,9 @@ struct TrailerProjectRecord: Codable, Sendable {
         var verifiedPeakTimes: [Double]? = nil
         /// 짧고 고립된 날카로운 소리(조용한 임팩트) 시각. 구버전 저장본은 nil → 열 때 다시 분석한다(메모리만).
         var transientTimes: [Double]? = nil
+        var livePhotoID: String? = nil
+        var livePhotoChoice: String? = nil
+        var photoGroup: Int? = nil
     }
 
     struct Music: Codable, Sendable {
@@ -328,11 +345,17 @@ struct TrailerProjectRecord: Codable, Sendable {
         var autoDuck: Bool
         /// 배경음악 음량 배율(0...1). 이전 프로젝트에는 없어 nil이면 1로 읽는다.
         var level: Double? = nil
+        /// Absent in older projects, which keep their original unfaded mix.
+        var fadeIn: Bool? = nil
+        var fadeOut: Bool? = nil
     }
 
     var schema = 1
     var id: UUID
     var customTitle: String?
+    var generalMovie: Bool? = nil
+    var movieMemo: String? = nil
+    var isMoviePinned: Bool? = nil
     var mode: String
     var createdAt: Date
     var updatedAt: Date
@@ -370,8 +393,10 @@ struct TrailerProjectRecord: Codable, Sendable {
     var budgetTarget: Double? = nil
     /// 클립 길이 줄에서 마지막으로 누른 것이 숫자(1·2·4·6·−/+·슬라이더)인지(추천이면 nil/false). 숫자면 예산은 컷을 다시 늘리지 않는 상한이다.
     var clipChoiceExplicit: Bool? = nil
+    var projectSceneSeconds: Double? = nil
     /// 녹음된 음성 해설 트랙 목록 (구버전은 nil 또는 빈 목록)
     var voiceovers: [TrailerVoiceoverTake]? = nil
+    var textMark: MovieTextMark? = nil
 }
 
 /// 저장 요청 한 번에 필요한 값. 메인 액터에서 만들고 디스크 작업은 백그라운드에서 한다.
@@ -447,8 +472,9 @@ enum TrailerProjectDisk {
     static func resolve(_ relative: String, in folder: URL) -> URL? {
         guard !relative.isEmpty, !relative.hasPrefix("/"), !relative.contains("..") else { return nil }
         let url = folder.appendingPathComponent(relative)
-        let base = folder.standardizedFileURL.path + "/"
-        return url.standardizedFileURL.path.hasPrefix(base) ? url : nil
+        // 파일 시스템을 거치는 standardizedFileURL은 아직 없는 파일에만 `/private`를 붙여 폴더와 접두사가 어긋날 수 있다(기기).
+        // `..`와 절대 경로를 위에서 이미 막았으므로 같은 방식으로 만든 두 경로의 표현으로 상대 경로 포함 여부만 접두사로 비교한다.
+        return url.path.hasPrefix(folder.path + "/") ? url : nil
     }
 
     private static func referencedFiles(_ record: TrailerProjectRecord) -> Set<String> {
@@ -502,7 +528,7 @@ enum TrailerProjectDisk {
                 let source = record.sources[index]
                 guard let staged = snapshot.stagedFiles[source.id], files.fileExists(atPath: staged.path) else {
                     // 임시 사본이 사라졌어도 이전 저장의 사본이 남아 있으면 그것을 유지한다.
-                    if let existing = previous?.sources.first(where: { $0.id == source.id }),
+                    if let existing = previous?.sources.first(where: { $0.id == source.id && $0.livePhotoChoice == source.livePhotoChoice }),
                        let url = resolve(existing.file, in: folder), files.fileExists(atPath: url.path) {
                         record.sources[index].file = existing.file
                         continue
@@ -804,6 +830,8 @@ final class TrailerProjectStore: ObservableObject {
             // 이름과 컬렉션 연결은 편집기가 아니라 이 저장소가 바꾼다. 스냅숏을 만든 뒤 바뀐 값을 되돌리지 않는다.
             if let current = self.records[id] {
                 snapshot.record.customTitle = current.customTitle
+                snapshot.record.movieMemo = current.movieMemo
+                snapshot.record.isMoviePinned = current.isMoviePinned
                 var links = current.linkedCollectionVideoIDs
                 for link in snapshot.record.linkedCollectionVideoIDs where !links.contains(link) { links.append(link) }
                 snapshot.record.linkedCollectionVideoIDs = links
@@ -860,10 +888,20 @@ final class TrailerProjectStore: ObservableObject {
     }
 
     /// 메타데이터만 바꾸는 작업. 작업 줄 안에서 그때의 최신 기록을 읽어 바꾸므로 앞선 저장을 덮지 않는다.
-    private func updateMetadata(_ id: UUID, _ change: @escaping @Sendable (inout TrailerProjectRecord) -> Void) async -> Bool {
+    func setMovieMemo(_ id: UUID, to text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return await updateMetadata(id, requireVisible: true) { $0.movieMemo = trimmed.isEmpty ? nil : trimmed }
+    }
+
+    func toggleMoviePin(_ id: UUID) async -> Bool {
+        await updateMetadata(id, requireVisible: true) { $0.isMoviePinned = $0.isMoviePinned == true ? nil : true }
+    }
+
+    private func updateMetadata(_ id: UUID, requireVisible: Bool = false, _ change: @escaping @Sendable (inout TrailerProjectRecord) -> Void) async -> Bool {
         let folder = self.folder(id)
         return await enqueue(id) { [weak self] in
             guard let self, !self.deleted.contains(id), var record = self.records[id] else { return false }
+            guard !requireVisible || PrivacyMode.isVisible(record.isPrivate) else { return false }
             change(&record)
             record.revision += 1
             record.updatedAt = Date()

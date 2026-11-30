@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>영상 편집에서 음성 해설을 녹음할 때만 마이크를 사용합니다.</string>
+	<string>AiShot에서 타격음과 현장 소리를 담거나 영상 편집에서 음성 해설을 녹음할 때 마이크를 사용합니다.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>자막 만들기를 눌렀을 때만 기기 안에서 음성을 인식합니다. 오디오는 외부로 전송되지 않습니다.</string>
 	<key>CFBundleDisplayName</key>
@@ -112,7 +112,7 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Google 로그인 인증을 완료하기 위해 시스템 인증 브라우저와 통신합니다.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>다른 기기의 QR 코드를 스캔해 미디어 전송을 연결하려면 카메라 접근이 필요합니다.</string>
+	<string>AiShot 스윙 촬영과 기기 간 전송용 QR 코드 스캔에 카메라를 사용합니다.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>네트워크 저장공간과 폰하드를 사용하려면 로컬 네트워크 접근이 필요합니다.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

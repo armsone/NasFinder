@@ -1433,6 +1433,7 @@ private struct PorcelainDraftCard: View {
     var onDuplicateRebuilt: () -> Void = {}
     var onSetPrivate: (Bool) -> Void = { _ in }
     var showsEditingMenu: Bool = true
+    @State private var editsMovieMemo = false
     @State private var thumbnail: UIImage?
     @ObservedObject private var projects = TrailerProjectStore.shared
     private var themeRefresh = ThemeRefresh()
@@ -1499,6 +1500,12 @@ private struct PorcelainDraftCard: View {
             Menu {
                 Button("이어서 편집", interfaceSystemImage: "play.fill", action: onResume)
                 Button("이름 바꾸기", interfaceSystemImage: "pencil", action: onRename)
+                if let record = projects.records[entry.id], PrivacyMode.isVisible(record.isPrivate) {
+                    Button("작품 메모", interfaceSystemImage: "note.text") { editsMovieMemo = true }
+                    Button(record.isMoviePinned == true ? "고정 해제" : "목록 상단에 고정", interfaceSystemImage: "pin") {
+                        Task { _ = await projects.toggleMoviePin(entry.id) }
+                    }
+                }
                 Button("복제", interfaceSystemImage: "plus.square.on.square", action: onDuplicate)
                 Button("추천으로 다시 맞춘 사본", interfaceSystemImage: "wand.and.stars", action: onDuplicateRebuilt)
                 if entry.isPrivate == true {
@@ -1526,6 +1533,7 @@ private struct PorcelainDraftCard: View {
             RoundedRectangle(cornerRadius: PorcelainMetrics.ctaCorner + 2, style: .continuous)
                 .stroke(PorcelainMetrics.line, lineWidth: 0.75)
         }
+        .sheet(isPresented: $editsMovieMemo) { MovieProjectMemoSheet(projectID: entry.id) }
         .task(id: entry.id) {
             guard thumbnail == nil else { return }
             thumbnail = await trailerDraftThumbnail(url: entry.thumbnailURL, isImage: entry.thumbnailIsImage, maxPixelSize: 240)
@@ -1534,7 +1542,7 @@ private struct PorcelainDraftCard: View {
 }
 
 /// 보관한 편집의 대표 커버(이미지 또는 영상 첫 프레임).
-private func trailerDraftThumbnail(url: URL?, isImage: Bool, maxPixelSize: CGFloat) async -> UIImage? {
+func trailerDraftThumbnail(url: URL?, isImage: Bool, maxPixelSize: CGFloat, seconds: Double = 0) async -> UIImage? {
     guard let url else { return nil }
     if isImage {
         let loaded = await trailerThumbnailImage(at: url, maxPixelSize: maxPixelSize)
@@ -1544,7 +1552,7 @@ private func trailerDraftThumbnail(url: URL?, isImage: Bool, maxPixelSize: CGFlo
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: maxPixelSize, height: maxPixelSize)
     do {
-        let frame = try await generator.image(at: .zero)
+        let frame = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
         return Task.isCancelled ? nil : UIImage(cgImage: frame.image)
     } catch {
         return nil
@@ -1593,33 +1601,28 @@ private struct HomePocketsSection: View {
     @ObservedObject private var workbench = WorkbenchStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PorcelainSectionHeader(title: "작업대")
-            PorcelainGroupCard {
-                Button { router.request = .workbench } label: {
-                    PorcelainRow(title: "작업대 열기", showsChevron: true) {
-                        InterfaceIcon(systemName: "tray.2", size: PorcelainMetrics.rowIconSize)
-                    } trailing: { EmptyView() }
-                }
-                .buttonStyle(.plain)
-                if workbench.pockets.isEmpty {
-                    PorcelainDivider()
-                    Text("아직 만든 포켓이 없습니다.")
-                        .porcelainFont(.body).foregroundStyle(PorcelainMetrics.secondary)
-                        .padding(.vertical, 10).padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                ForEach(workbench.pockets) { pocket in
-                    PorcelainDivider()
-                    Button {
-                        router.workbenchPocketRequest = pocket.id
-                        router.request = .workbench
-                    } label: {
-                        PorcelainRow(title: pocket.name, subtitle: "\(pocket.entries.count)개", showsChevron: true) {
-                            InterfaceIcon(systemName: "tray", size: PorcelainMetrics.rowIconSize)
+        if !workbench.pockets.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                PorcelainSectionHeader(title: "작업대")
+                PorcelainGroupCard {
+                    Button { router.request = .workbench } label: {
+                        PorcelainRow(title: "작업대 열기", showsChevron: true) {
+                            InterfaceIcon(systemName: "tray.2", size: PorcelainMetrics.rowIconSize)
                         } trailing: { EmptyView() }
                     }
                     .buttonStyle(.plain)
+                    ForEach(workbench.pockets) { pocket in
+                        PorcelainDivider()
+                        Button {
+                            router.workbenchPocketRequest = pocket.id
+                            router.request = .workbench
+                        } label: {
+                            PorcelainRow(title: pocket.name, subtitle: "\(pocket.entries.count)개", showsChevron: true) {
+                                InterfaceIcon(systemName: "tray", size: PorcelainMetrics.rowIconSize)
+                            } trailing: { EmptyView() }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -1633,16 +1636,12 @@ private struct HomeContinueEditSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PorcelainSectionHeader(title: "이어서 편집")
+            PorcelainSectionHeader(title: "최근 작품")
             if draftStore.entries.isEmpty {
-                PorcelainGroupCard {
-                    Text("이어서 편집할 영상이 아직 없습니다. 영상 만들기에서 시작해 보세요.")
-                        .porcelainFont(.body).foregroundStyle(PorcelainMetrics.secondary)
-                        .padding(.vertical, 10).padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                Text("아직 저장한 작품이 없습니다.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                ForEach(Array(draftStore.entries.prefix(3))) { entry in
+                ForEach(Array(draftStore.entries.sorted { $0.suspendedAt > $1.suspendedAt }.prefix(3))) { entry in
                     PorcelainDraftCard(
                         entry: entry,
                         onResume: {
@@ -1671,48 +1670,6 @@ private struct HomeContinueEditSection: View {
     }
 }
 
-/// 홈 맨 아래 바로가기 한 묶음: 파인더·만들기·도구·설정. 사이드바와 같은 라우터 값으로 연다.
-private struct HomeShortcutSection: View {
-    @ObservedObject private var router = AppShellRouter.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PorcelainSectionHeader(title: "대표 메뉴")
-            PorcelainGroupCard {
-                shortcut(AppTab.finder) {
-                    router.finderRequest = FinderSidebarRequest(command: .home)
-                    router.request = .finder
-                }
-                PorcelainDivider()
-                shortcut(AppTab.video) {
-                    router.videoHubResetToken += 1
-                    router.videoDestination = .make
-                    router.request = .video
-                }
-                PorcelainDivider()
-                shortcut(AppTab.tools) {
-                    router.toolsDestination = .hub
-                    router.toolsPushRequest = nil
-                    router.request = .tools
-                }
-                PorcelainDivider()
-                shortcut(AppTab.settings) { router.request = .settings }
-            }
-        }
-    }
-
-    private func shortcut(_ tab: AppTab, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            PorcelainInlineAction(title: tab.title) { InterfaceIcon(systemName: tab.iconName, size: 24) }
-                .padding(.vertical, 10)
-                .padding(.horizontal, 12)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-    }
-}
-
 /// The scrollable screen a long press on the PhoneHard entry opens, listing every
 /// suspended trailer/music editor kept in `TrailerDraftStore`, however many there are.
 /// Nothing here is capped or evicted automatically; each entry stays until the user
@@ -1723,6 +1680,12 @@ struct TrailerDraftManagerView: View {
     let onResume: (TrailerDraftEntry) -> Void
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var draftStore = TrailerDraftStore.shared
+    @ObservedObject private var projects = TrailerProjectStore.shared
+    private var sortedEntries: [TrailerDraftEntry] {
+        let entries = draftStore.entries
+        return entries.filter { projects.records[$0.id]?.isMoviePinned == true } +
+            entries.filter { projects.records[$0.id]?.isMoviePinned != true }
+    }
     @State private var confirmingDeleteID: UUID?
     @State private var renamingID: UUID?
     @State private var renameText = ""
@@ -1741,7 +1704,7 @@ struct TrailerDraftManagerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(draftStore.entries) { entry in
+                        ForEach(sortedEntries) { entry in
                             PorcelainDraftCard(
                                 entry: entry,
                                 onResume: { onResume(entry) },
@@ -1770,7 +1733,7 @@ struct TrailerDraftManagerView: View {
                 // 112x63(16:9) 컴팩트 행 목록. 개수 제한 없이 모두 보인다.
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(draftStore.entries) { entry in
+                        ForEach(sortedEntries) { entry in
                             PorcelainDraftCard(
                                 entry: entry,
                                 onResume: { onResume(entry) },
@@ -1786,7 +1749,7 @@ struct TrailerDraftManagerView: View {
                 }
             } else {
                 List {
-                    ForEach(draftStore.entries) { entry in
+                    ForEach(sortedEntries) { entry in
                         TrailerDraftRow(entry: entry, onResume: { onResume(entry) },
                             onDelete: { confirmingDeleteID = entry.id })
                     }
@@ -1796,12 +1759,24 @@ struct TrailerDraftManagerView: View {
         }
     }
 
+    private var groupsLink: some View {
+        NavigationLink {
+            MovieProjectGroupsView(onResume: onResume)
+        } label: {
+            Label("작품 모음", systemImage: "folder").font(.subheadline.weight(.semibold))
+                .foregroundStyle(MoviePalette.teal).frame(minHeight: 44)
+        }
+    }
+
     var body: some View {
         Group {
             if embedded {
-                listContent
+                VStack(alignment: .leading, spacing: 8) { groupsLink; listContent }
             } else {
-                listContent
+                VStack(alignment: .leading, spacing: 8) {
+                    groupsLink.padding(.horizontal)
+                    listContent
+                }
                     .background(isPorcelain ? PorcelainMetrics.paper : Color.clear)
                     .navigationTitle("편집본")
                     .navigationBarTitleDisplayMode(.inline)
@@ -2652,10 +2627,10 @@ extension ConnectionListView {
         } label: {
             InterfaceToolbarIcon(systemName: "plus")
         }
-        .keyboardShortcut("n", modifiers: .command)
+        .keyboardShortcut("n", modifiers: MacUIScale.isMac ? [.command, .shift] : .command)
         .accessibilityLabel("네트워크 추가")
         .accessibilityIdentifier("finder.toolbar.addNetwork")
-        .help("네트워크 추가 (⌘N)")
+        .help(MacUIScale.isMac ? "네트워크 추가 (⇧⌘N)" : "네트워크 추가 (⌘N)")
 
         // 셸 사이드바에서는 설정이 도구 묶음에 있으므로 막대에 같은 목적지를 다시 두지 않는다.
         if !usesShellSidebar {
@@ -2987,11 +2962,26 @@ extension ConnectionListView {
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if splitsPhoneHome && showsHomeRoot {
-                    porcelainFavorites()
-                    HomePocketsSection()
-                    HomeContinueEditSection()
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Text("영화 만들기").font(.title2.bold()).accessibilityAddTraits(.isHeader).foregroundStyle(MoviePalette.ink)
+                            Spacer()
+                            Menu {
+                                Button("즐겨찾기", systemImage: "star") { enterFromHome { shellDestination = .favorites } }
+                                Button("작업대", systemImage: "tray.2") { AppShellRouter.shared.request = .workbench }
+                                Button("한양 사진 선별", systemImage: "photo.on.rectangle.angled") {
+                                    AppShellRouter.shared.openPhotoSelection()
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+                            }.accessibilityLabel("홈 더 보기").tint(MoviePalette.teal)
+                        }
+                        MovieHomeStarts()
+                    }
                     HomeTaskSection()
-                    HomeShortcutSection()
+                    HomeContinueEditSection()
+                    if !favoriteStore.items.isEmpty { porcelainFavorites() }
+                    HomePocketsSection()
                 } else {
                     porcelainFavorites()
                     porcelainFileOpen
@@ -3002,6 +2992,7 @@ extension ConnectionListView {
             .padding(PorcelainMetrics.workspaceMargin)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .background(showsHomeRoot ? MoviePalette.paper : Color.clear)
     }
 
     /// 카드로 감싸지 않고 바탕 위에 바로 펼친 즐겨찾기 커버 선반.

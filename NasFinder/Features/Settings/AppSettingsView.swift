@@ -81,12 +81,14 @@ struct AppSettingsView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
                                     .background(
                                         RoundedRectangle(cornerRadius: 8)
                                             .fill(selectedPane == pane ? palette.solidAction : Color.clear)
                                     )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedPane == pane ? .isSelected : [])
                         }
                         Spacer(minLength: 0)
                     }
@@ -288,12 +290,12 @@ struct AppSettingsView: View {
     /// 프라이버시 모드 스위치. 도구 탭/사이드바 길게 누르기와 같은 동작을 키보드·포인터·손쉬운 사용으로도 쓰게 한다.
     private var privacySection: some View {
         Section {
-            Toggle("프라이버시 모드", isOn: Binding(
+            Toggle("비공개 모드", isOn: Binding(
                 get: { privacy.isActive },
                 set: { if $0 != privacy.isActive { PrivacyModeFeedback.toggle() } }
             ))
             SettingsPanelDescription(
-                "켜면 평소 기록에 더해 비공개로 지정한 기록도 함께 보입니다. 끄면 비공개 기록이 목록에서 숨겨집니다. 앱을 다시 열면 항상 꺼진 상태로 시작합니다. 도구 탭을 길게 눌러도 바꿀 수 있습니다. "
+                "켜면 비공개 항목도 보이고 새로 담는 항목은 비공개로 기록합니다. 앱을 다시 열면 꺼집니다. 설정을 길게 눌러도 전환할 수 있습니다. "
                     + PrivacyMode.honestNote
             )
         } header: {

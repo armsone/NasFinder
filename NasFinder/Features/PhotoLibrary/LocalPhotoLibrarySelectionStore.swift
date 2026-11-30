@@ -37,7 +37,7 @@ struct LocalPhotoSelectionEntry: Identifiable {
 /// 사용자가 제거·비우기를 하거나 `releaseAll()`이 불릴 때만 임시 사본을 지운다.
 @MainActor
 final class LocalPhotoLibrarySelectionStore: ObservableObject {
-    enum Scope: String { case library, trailer, mediaMusic, project }
+    enum Scope: Hashable { case library, trailer, mediaMusic, project, preset(MoviePreset) }
     private static var stores: [Scope: LocalPhotoLibrarySelectionStore] = [:]
 
     /// 진입 맥락(일반 사진·영상 / 영상 만들기 / 뮤직비디오 / 현재 프로젝트에 추가)마다 따로 유지한다.

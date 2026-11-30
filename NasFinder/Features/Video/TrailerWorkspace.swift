@@ -396,6 +396,16 @@ final class AppShellRouter: ObservableObject {
     static let shared = AppShellRouter()
     @Published var request: AppTab?
     @Published var videoHubResetToken = 0
+    @Published var studioShortcut: MovieStudioShortcut?
+
+    func openStudioShortcut(_ shortcut: MovieStudioShortcut) {
+        if shortcut == .open {
+            request = .home
+        } else {
+            studioShortcut = shortcut
+            request = .video
+        }
+    }
     @Published var workbenchCreateRequest = false
     @Published var finderRequest: FinderSidebarRequest?
     @Published var finderLocation: FinderSidebarLocation = .home

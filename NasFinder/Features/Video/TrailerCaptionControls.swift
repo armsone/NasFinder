@@ -746,6 +746,10 @@ enum TrailerTitleCardRenderer {
         bodyTypography: TrailerCaption? = nil
     ) -> UIImage? {
         guard renderSize.width > 0, renderSize.height > 0 else { return nil }
+        if let travel = card.travelEnding, travel.isDisplayed != false {
+            return MovieTravelEndingRenderer.renderEndingInfoCard(travel.info, backgroundImage: card.usesFirstOrLastImage ? sourceImage : nil,
+                                                                  size: renderSize, settings: travel)
+        }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0

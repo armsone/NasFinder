@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 @main
 struct NasFinderApp: App {
@@ -32,6 +35,9 @@ struct NasFinderApp: App {
         WindowGroup(content: {
             adaptiveRootView
         })
+        #if targetEnvironment(macCatalyst)
+        .commands { MacWindowNavigationCommands() }
+        #endif
     }
 
     private var isRunningOnMac: Bool {
@@ -90,11 +96,20 @@ struct NasFinderApp: App {
                     browserFavoritesStore.importPendingSharedArchives()
                     inboxStore.reload()
                     ShareIntentCoordinator.shared.consumeOnForeground(router: AppShellRouter.shared)
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
+                    if !ProcessInfo.processInfo.isiOSAppOnMac {
+                        WidgetCenter.shared.reloadTimelines(ofKind: "com.armsone.nasfinder.lock-screen")
+                    }
+                    #endif
                     #if targetEnvironment(macCatalyst)
                     MacDirectUpdateManager.shared.checkAtStartupIfNeeded()
                     #endif
                 }
                 .onOpenURL { url in
+                    if let shortcut = MovieStudioShortcut(url: url) {
+                        AppShellRouter.shared.openStudioShortcut(shortcut)
+                        return
+                    }
                     if ShareIntentCoordinator.parse(url) != nil {
                         ShareIntentCoordinator.shared.handle(url, router: AppShellRouter.shared)
                         return
@@ -170,3 +185,40 @@ struct NasFinderApp: App {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+struct MacWindowNavigation {
+    let select: @MainActor (AppTab) -> Void
+}
+
+private struct MacWindowNavigationKey: FocusedValueKey {
+    typealias Value = MacWindowNavigation
+}
+
+extension FocusedValues {
+    var nasFinderWindowNavigation: MacWindowNavigation? {
+        get { self[MacWindowNavigationKey.self] }
+        set { self[MacWindowNavigationKey.self] = newValue }
+    }
+}
+
+private struct MacWindowNavigationCommands: Commands {
+    @FocusedValue(\.nasFinderWindowNavigation) private var navigation
+
+    var body: some Commands {
+        CommandMenu("이동") {
+            destination(.home, "1")
+            destination(.finder, "2")
+            destination(.video, "3")
+            destination(.tools, "4")
+            destination(.workbench, "5")
+        }
+    }
+
+    private func destination(_ tab: AppTab, _ key: KeyEquivalent) -> some View {
+        Button(tab.title) { navigation?.select(tab) }
+            .keyboardShortcut(key, modifiers: .command)
+            .disabled(navigation == nil)
+    }
+}
+#endif

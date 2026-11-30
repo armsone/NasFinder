@@ -16,10 +16,10 @@ enum VideoDestination: String, CaseIterable, Identifiable {
     /// 화면에 보이는 이름. rawValue는 사이드바 순서 저장 키라 바꾸지 않는다.
     var title: String {
         switch self {
-        case .make: "영상 만들기"
+        case .make: AppTab.video.title
         case .basket: "작업대"
         case .drafts: "이어서 편집"
-        case .collection: "영상 만들기"
+        case .collection: AppTab.video.title
         }
     }
 }
@@ -35,6 +35,12 @@ struct VideoHubView: View {
     @State private var resumingDraft: TrailerDraftEntry?
     @State private var notice: String?
     /// 허브 스택에 올린 화면. 사이드바/가로 막대로 목적지를 바꾸면 비워서 이전 목적지의 화면이 새 루트를 덮지 않게 한다.
+    @State private var moviePreset: MoviePreset?
+    @State private var openingPage: MediaSourcePage?
+    @State private var openingCollection = false
+    @State private var openingMusicBrowser = false
+    @State private var isShowingAiShot = false
+    @State private var isImportingFinishedMovie = false
     @State private var isPickingMedia = false
     @State private var isPickingMusicMedia = false
     @State private var isAddingFromLibrary = false
@@ -46,16 +52,29 @@ struct VideoHubView: View {
             makeDestination
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(PorcelainMetrics.paper)
-            .navigationTitle("영상 만들기")
+            .navigationTitle(AppTab.video.title)
             .navigationBarTitleDisplayMode(.inline)
-            .phoneRootHeader("영상", enabled: PhoneRootHeaderPolicy.isEnabled(usesShellSidebar: usesShellSidebar)) {
+            .phoneRootHeader(AppTab.video.title, enabled: PhoneRootHeaderPolicy.isEnabled(usesShellSidebar: usesShellSidebar)) {
                 ByungkiThemeControlButton(selectedThemeRawValue: $selectedThemeRawValue, isBadgeStyle: false, isRunningOnMac: false)
             }
             .toolbar(.hidden, for: .navigationBar)
             // 길게 누른 뒤로가기는 홈으로 간다. 고르던 항목은 맥락별 선택 세션이 보관한다.
             .environment(\.returnToDashboard) { router.request = .home }
+            .navigationDestination(isPresented: $isShowingAiShot) {
+                AiShotStudioView { id in
+                    isShowingAiShot = false
+                    resumeRequestedDraft(id)
+                }
+            }
+            .sheet(isPresented: $isImportingFinishedMovie) {
+                HanClipFinishedMovieImportView().environmentObject(inboxStore)
+            }
+            .navigationDestination(isPresented: $openingCollection) {
+                MovieCollectionView().navigationTitle("완성 영화 보관함").toolbar(.visible, for: .navigationBar)
+            }
+            .fullScreenCover(isPresented: $openingMusicBrowser) { WebBrowserView() }
             .navigationDestination(isPresented: $isPickingMedia) {
-                LocalPhotoLibraryView(initialMode: .trailer).toolbar(.hidden, for: .navigationBar)
+                LocalPhotoLibraryView(initialMode: .trailer, moviePreset: moviePreset, openingPage: openingPage).toolbar(.hidden, for: .navigationBar)
             }
             .navigationDestination(isPresented: $isPickingMusicMedia) {
                 LocalPhotoLibraryView(initialMode: .mediaMusic).toolbar(.hidden, for: .navigationBar)
@@ -93,12 +112,15 @@ struct VideoHubView: View {
         } message: { Text(shareIntents.notice ?? "") }
         .onAppear {
             shareIntents.refresh()
+            handleShortcut(router.studioShortcut)
             resumeRequestedDraft(router.resumeDraftRequest)
             openRequestedPicker(router.videoPickRequest)
             openRequestedDraftManager(router.videoDraftManagerRequest)
         }
+        .onChange(of: router.studioShortcut) { _, value in handleShortcut(value) }
         .onChange(of: router.resumeDraftRequest) { _, id in resumeRequestedDraft(id) }
         .onChange(of: router.videoHubResetToken) { _, _ in
+            isShowingAiShot = false
             isPickingMedia = false
             isPickingMusicMedia = false
             isAddingFromLibrary = false
@@ -107,6 +129,33 @@ struct VideoHubView: View {
         }
         .onChange(of: router.videoPickRequest) { _, mode in openRequestedPicker(mode) }
         .onChange(of: router.videoDraftManagerRequest) { _, requested in openRequestedDraftManager(requested) }
+    }
+
+    private func openPicker(preset: MoviePreset? = nil, page: MediaSourcePage? = nil) {
+        moviePreset = preset
+        openingPage = page
+        isPickingMedia = true
+    }
+
+    private func handleShortcut(_ shortcut: MovieStudioShortcut?) {
+        guard let shortcut else { return }
+        router.studioShortcut = nil
+        // A repeated link should also select its requested source on an already-open picker.
+        if isPickingMedia {
+            isPickingMedia = false
+        }
+        Task { @MainActor in
+            await Task.yield()
+            switch shortcut {
+            case .open: router.request = .home
+            case .aishot: isShowingAiShot = true
+            case .search: openingMusicBrowser = true
+            case .quick: openPicker(preset: .quick)
+            case .files: openPicker(page: .files)
+            case .calendar: openPicker(page: .calendar)
+            case .photo: openPicker(page: .photos)
+            }
+        }
     }
 
     private func publishChild() {
@@ -138,7 +187,7 @@ struct VideoHubView: View {
             switch mode {
             case .trailer:
                 isPickingMusicMedia = false
-                isPickingMedia = true
+                openPicker()
             case .mediaMusic:
                 isPickingMedia = false
                 isPickingMusicMedia = true
@@ -166,32 +215,33 @@ struct VideoHubView: View {
     private var makeDestination: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    PorcelainSectionHeader(title: "영상 만들기")
-                    PorcelainGroupCard {
-                        Button { isPickingMedia = true } label: {
-                            PorcelainRow(title: "미디어 고르기", showsChevron: true) {
-                                InterfaceIcon(systemName: "square.grid.2x2", size: PorcelainMetrics.rowIconSize)
-                            } trailing: { EmptyView() }
+                HStack(alignment: .center) {
+                    Text("영화 만들기").font(.largeTitle.bold()).foregroundStyle(MoviePalette.ink)
+                    Spacer()
+                    Menu {
+                        Menu("분위기로 시작", systemImage: "wand.and.stars") {
+                            ForEach(MoviePreset.allCases) { preset in
+                                Button(preset.rawValue, systemImage: preset.symbol) { openPicker(preset: preset) }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        PorcelainDivider()
-                        Button { router.request = .workbench } label: {
-                            PorcelainRow(title: "작업대에서 가져오기", showsChevron: true) {
-                                InterfaceIcon(systemName: "video", size: PorcelainMetrics.rowIconSize)
-                            } trailing: { EmptyView() }
-                        }
-                        .buttonStyle(.plain)
-                        PorcelainDivider()
-                        Button { isPickingMusicMedia = true } label: {
-                            PorcelainRow(title: "뮤직비디오", showsChevron: true) {
-                                InterfaceIcon(systemName: "video", size: PorcelainMetrics.rowIconSize)
-                            } trailing: { EmptyView() }
-                        }
-                        .buttonStyle(.plain)
-                    }
+                        Button("완성 영화 보관함", systemImage: "film.stack") { openingCollection = true }
+                        Button("음악 검색", systemImage: "music.note.list") { openingMusicBrowser = true }
+                        Button("뮤직비디오", systemImage: "music.note") { isPickingMusicMedia = true }
+                        Button("작업대에서 가져오기", systemImage: "tray.2") { router.request = .workbench }
+                        Button("한클립 완성본 가져오기", systemImage: "square.and.arrow.down") { isImportingFinishedMovie = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.title2).frame(width: 44, height: 44)
+                    }.accessibilityLabel("영화 만들기 더 보기").tint(MoviePalette.teal)
                 }
-
+                MovieActionPair {
+                    Button { openPicker() } label: {
+                        MovieActionCard(title: "미디어 고르기", subtitle: "사진 · 영상으로 자동 초안", symbol: "photo.stack.fill", movie: false)
+                    }.accessibilityLabel("미디어 고르기")
+                } second: {
+                    Button { isShowingAiShot = true } label: {
+                        MovieActionCard(title: "AiShot", subtitle: "스윙 촬영 · 동영상에서 감지", symbol: "figure.golf", movie: true)
+                    }.accessibilityLabel("AiShot 촬영")
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     PorcelainSectionHeader(title: "이어서 편집")
                     TrailerDraftManagerView(embedded: true) { resumingDraft = $0 }
@@ -223,10 +273,10 @@ struct VideoHubView: View {
                     }
                 }
             }
-            .padding(16)
-            .frame(maxWidth: 640)
+            .padding(18)
+            .frame(maxWidth: MacUIScale.isMac ? 1440 : 820)
             .frame(maxWidth: .infinity)
-        }
+        }.background(MoviePalette.paper)
     }
 
 }
