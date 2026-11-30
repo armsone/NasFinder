@@ -192,7 +192,6 @@ private struct NasFinderLockWidgetView: View {
     }
 }
 
-@main
 struct NasFinderLockWidget: Widget {
     private let kind = "com.armsone.nasfinder.lock-screen"
 
@@ -203,5 +202,57 @@ struct NasFinderLockWidget: Widget {
         .configurationDisplayName("NasFinder 바로 열기")
         .description("잠금 화면에서 NasFinder를 바로 엽니다.")
         .supportedFamilies([.accessoryCircular])
+    }
+}
+
+private protocol MovieWidgetAction {
+    static var action: String { get }
+    static var title: String { get }
+    static var symbol: String { get }
+}
+private enum MovieAishotAction: MovieWidgetAction {
+    static let action = "aishot", title = "AiShot 촬영", symbol = "figure.golf"
+}
+private enum MovieQuickAction: MovieWidgetAction {
+    static let action = "quick", title = "퀵 무비", symbol = "bolt.fill"
+}
+private enum MoviePhotoAction: MovieWidgetAction {
+    static let action = "photo", title = "사진 고르기", symbol = "photo.stack"
+}
+private enum MovieCalendarAction: MovieWidgetAction {
+    static let action = "calendar", title = "촬영 달력", symbol = "calendar"
+}
+private enum MovieFilesAction: MovieWidgetAction {
+    static let action = "files", title = "파일 고르기", symbol = "folder"
+}
+private enum MovieSearchAction: MovieWidgetAction {
+    static let action = "search", title = "음악 검색", symbol = "music.note.list"
+}
+
+private struct MovieLaunchWidget<Action: MovieWidgetAction>: Widget {
+    private var action: String { Action.action }
+    private var title: String { Action.title }
+    private var symbol: String { Action.symbol }
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "com.armsone.nasfinder.movie." + action, provider: NasFinderLockProvider()) { _ in
+            Image(systemName: symbol).font(.title2).widgetLabel(title)
+                .containerBackground(.clear, for: .widget)
+                .widgetURL(URL(string: "nasfinder://" + action)).accessibilityLabel(title)
+        }.configurationDisplayName(title).description("나스파인더에서 " + title + " 화면을 엽니다.")
+            .supportedFamilies([.accessoryCircular])
+    }
+}
+
+@main
+struct NasFinderWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        NasFinderLockWidget()
+        MovieLaunchWidget<MovieAishotAction>()
+        MovieLaunchWidget<MovieQuickAction>()
+        MovieLaunchWidget<MoviePhotoAction>()
+        MovieLaunchWidget<MovieCalendarAction>()
+        MovieLaunchWidget<MovieFilesAction>()
+        MovieLaunchWidget<MovieSearchAction>()
     }
 }

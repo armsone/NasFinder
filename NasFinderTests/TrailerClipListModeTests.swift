@@ -2,6 +2,122 @@ import XCTest
 @testable import NasFinder
 
 final class TrailerClipListModeTests: XCTestCase {
+    @MainActor
+    func testProjectSceneDefaultPreservesNarratedAndManualScenesAndAppliesToAddedMedia() {
+        let photo = photoSource(id: 1)
+        let shortVideo = videoSource(id: 2, duration: 1.25)
+        var scenes = (0..<6).map { TrailerEditScene(id: $0, sourceID: 1, start: 0, length: 3) }
+        scenes[1].manual.insert(.caption)
+        scenes[1].caption = TrailerCaption(text: "직접 입력")
+        scenes[3].sourceID = shortVideo.id
+        scenes[3].length = 1
+        scenes[4].excluded = true
+        scenes[5].actionStart = 0.5; scenes[5].actionEnd = 1.5
+        let narration = TrailerVoiceoverTake(relativeFile: "media/voice.m4a", outputStart: 3.5, sourceIn: 0, sourceOut: 1)
+        let plan = MovieDurationEditor.sceneDefaultPlan(4, previous: nil, scenes: scenes, sources: [photo, shortVideo],
+                                                      intro: 0, outro: 0, voiceovers: [narration], music: nil)
+        XCTAssertEqual(plan.covered, 3)
+        XCTAssertEqual(plan.shortVideos, 1)
+        for i in [0, 1, 4] { XCTAssertEqual(plan.edits[i], scenes[i]) }
+        XCTAssertEqual(plan.edits[5].length, 4)
+        XCTAssertEqual(plan.edits[5].actionStart, scenes[5].actionStart)
+        XCTAssertEqual(plan.edits[5].actionEnd, scenes[5].actionEnd)
+        XCTAssertEqual(plan.edits[2].length, 4)
+        XCTAssertEqual(plan.edits[3].length, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(plan.actual, 15.25, accuracy: 0.0001)
+        var draft = TrailerSettingsDraft(sources: [photo], total: plan.actual, clipLength: 4)
+        draft.scenes = plan.edits; draft.knownIDs = [1, 2]; draft.nextSceneID = 6; draft.projectSceneSeconds = 4
+        var next = photoSource(id: 3); next.imageDurationRatio = 0.4
+        XCTAssertTrue(draft.absorbNewSources([next]))
+        XCTAssertEqual(draft.scenes?.last?.length, 4)
+        let original = [TrailerEditScene(id: 0, sourceID: photo.id, start: 0, length: 3)]
+        let unchanged = MovieDurationEditor.sceneDefaultPlan(3, previous: nil, scenes: original, sources: [photo],
+                                                           intro: 0, outro: 0, voiceovers: [], music: nil)
+        XCTAssertEqual(unchanged.edits, original)
+        let before = TrailerOutputRevision(signature: draft.signature, mode: .trailer)
+        draft.projectSceneSeconds = 3
+        XCTAssertEqual(before, TrailerOutputRevision(signature: draft.signature, mode: .trailer))
+    }
+
+    func testWholeMovieDurationFitsHundredFullVideosAndRetainsUserWork() throws {
+        let sources = (1...100).map { spikeSource(id: $0, duration: 15, peak: 7) }
+        let seed = VideoTrailerBatchPlan.actionSeed(sources: sources, clipLength: 2)
+        var full = seed
+        var next = 101
+        XCTAssertEqual(MovieBatchRange.full.apply(sources: sources, clipLength: 2, scenes: &full, nextID: &next), 100)
+        let old = try JSONDecoder().decode([TrailerEditScene].self, from: JSONEncoder().encode(full))
+        func proposal(_ edits: [TrailerEditScene], _ current: Double, _ target: Double) -> MovieTimeProposal {
+            MovieDurationEditor.proposal(scenes: edits, sources: sources, current: current, target: target,
+                                         strategy: .all, intro: 0, outro: 0, voiceEnd: 0, music: nil)
+        }
+        XCTAssertEqual(proposal(old, 1500, 1500).edits, old)
+        let five = proposal(old, 1500, 300)
+        let three = proposal(five.edits, 300, 180)
+        let restored = proposal(three.edits, 180, 1500)
+        XCTAssertEqual(restored.actual, 1500, accuracy: 1.0 / 30)
+        for (plan, target) in [(five, 300.0), (three, 180.0)] {
+            XCTAssertEqual(plan.actual, target, accuracy: 1.0 / 30)
+            XCTAssertEqual(plan.kept, 100)
+            XCTAssertEqual(plan.edits.map(\.sourceID), old.map(\.sourceID))
+            XCTAssertEqual(TrailerPreparedPlan.manual(plan.edits, sources: sources).reduce(0) { $0 + $1.length }, target, accuracy: 1.0 / 30)
+            XCTAssertTrue(plan.edits.allSatisfy { $0.start >= 0 && $0.start + $0.length <= 15.000001 })
+        }
+        var locked = old
+        locked[0].manual = [.timing]
+        locked[1].automationProtected = true
+        locked[2].manual = [.caption]
+        locked[3].excluded = true
+        let anchored = sources[4]
+        let impact = VideoTrailerSource(id: anchored.id, name: anchored.name, url: anchored.url,
+            plan: VideoTrailerPlan(analysis: AudioAnalysisResult(waveform: anchored.plan.analysis.waveform,
+                peakTime: 7, verifiedPeakTimes: [7]), duration: 15))
+        var confirmed = sources
+        confirmed[4] = impact
+        let limited = MovieDurationEditor.proposal(scenes: locked, sources: confirmed, current: 1485, target: 5, strategy: .all,
+            intro: 0, outro: 0, voiceEnd: 15, music: nil, voiceRanges: [1..<15])
+        XCTAssertEqual(limited.actual, 5, accuracy: 1.0 / 30)
+        XCTAssertEqual(limited.kept, 99)
+        XCTAssertTrue(limited.edits[3].excluded)
+        XCTAssertEqual(limited.edits[0].manual, locked[0].manual)
+        XCTAssertEqual(limited.edits[2].manual, locked[2].manual)
+        XCTAssertEqual(limited.durationLimit, 5)
+    }
+
+    func testExactFilmTimeSurvivesLegacyMarksAndExtendsOwnVideo() throws {
+        let source = spikeSource(id: 1, duration: 10, peak: 6)
+        var scenes = (0..<32).map { TrailerEditScene(id: $0, sourceID: 1, start: 2, length: 8, actionStart: 2, actionEnd: 10) }
+        scenes[1].manual = [.caption, .audio]
+        scenes[2].automationProtected = true
+        scenes[3].excluded = true
+        scenes[3].manual = [.exclusion]
+        func plan(_ input: [TrailerEditScene], from: Double, to: Double) -> MovieTimeProposal {
+            MovieDurationEditor.proposal(scenes: input, sources: [source], current: from, target: to, strategy: .all,
+                                         intro: 1, outro: 2, voiceEnd: 40, music: nil, voiceRanges: [30..<40])
+        }
+        let seconds = plan(scenes, from: 251, to: 61)
+        XCTAssertEqual(seconds.kept, 31)
+        XCTAssertEqual(seconds.actual, 61, accuracy: 1.0 / 30)
+        let brief = plan(seconds.edits, from: 61, to: 0.2)
+        XCTAssertEqual(brief.kept, 6)
+        XCTAssertEqual(brief.actual, 0.2, accuracy: 0.001)
+        let long = plan(brief.edits, from: 0.2, to: 3600)
+        XCTAssertEqual(long.kept, 31)
+        XCTAssertEqual(long.actual, 3600, accuracy: 1.0 / 30)
+        XCTAssertTrue(long.edits[3].excluded)
+        let reopened = try JSONDecoder().decode([TrailerEditScene].self, from: JSONEncoder().encode(long.edits))
+        let playback = TrailerPreparedPlan.manual(reopened, sources: [source])
+        XCTAssertEqual(playback.count, 31)
+        XCTAssertTrue(playback.allSatisfy { $0.sourceID == 1 && $0.start + $0.length <= 10.0001 })
+        XCTAssertEqual(TrailerSceneEditor.outputBodyDuration(planned: playback) + 3, 3600, accuracy: 1.0 / 30)
+        var take = TrailerVoiceoverTake(relativeFile: "voices/recording.m4a", outputStart: 2, sourceIn: 4, sourceOut: 16)
+        take.movieOutputLimit = 5
+        XCTAssertEqual(take.effectivePlacement(projectDuration: 5)?.sourceOut, 7)
+        take.movieOutputLimit = 1
+        XCTAssertTrue(take.outsideMovie)
+        XCTAssertNil(take.requiredOutputEnd)
+        XCTAssertEqual(take.sourceOut, 16)
+    }
+
     func testTitlesAndPersistedRawValuesAreStable() {
         XCTAssertEqual(TrailerClipListMode.allCases.map(\.title), ["자세히", "썸네일", "포스터"])
         XCTAssertEqual(TrailerClipListMode.allCases.map(\.rawValue), ["detail", "thumbnail", "poster"])

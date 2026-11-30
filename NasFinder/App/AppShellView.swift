@@ -175,8 +175,8 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: "홈"
         case .workbench: "작업대"
-        case .finder: "파인더"
-        case .video: "만들기"
+        case .finder: "파일 찾기"
+        case .video: "영화 만들기"
         case .tools: "도구"
         case .settings: "설정"
         }
@@ -328,51 +328,6 @@ extension EnvironmentValues {
         set { self[UsesShellSidebarKey.self] = newValue }
     }
 
-    /// 아래 막대 레이아웃에서 앱 셸이 넣어 주는 작업대 입구. 있으면 뿌리 머리글 오른쪽에 작업대 단추가 보인다.
-    var shellWorkbenchEntry: ShellWorkbenchEntry? {
-        get { self[ShellWorkbenchEntryKey.self] }
-        set { self[ShellWorkbenchEntryKey.self] = newValue }
-    }
-}
-
-/// 좁은 창의 작업대 열기 동작(기존 작업대 시트를 연다).
-struct ShellWorkbenchEntry {
-    let open: () -> Void
-}
-
-private struct ShellWorkbenchEntryKey: EnvironmentKey {
-    static var defaultValue: ShellWorkbenchEntry? { nil }
-}
-
-/// 뿌리 머리글의 작업대 단추. 앱 셸이 입구를 넣어 준 좁은 창에서만 보인다.
-/// 숫자는 `WorkbenchStore.pockets`(일반 모드는 비공개 포켓·항목을 뺀 목록)에 담긴 참조 수다.
-struct ShellWorkbenchToolbarButton: View {
-    @Environment(\.shellWorkbenchEntry) private var entry
-    @ObservedObject private var workbench = WorkbenchStore.shared
-
-    var body: some View {
-        if let entry {
-            let count = workbench.pockets.reduce(0) { $0 + $1.entries.count }
-            Button(action: entry.open) {
-                InterfaceToolbarIcon(systemName: AppTab.workbench.iconName)
-                    .overlay(alignment: .topTrailing) {
-                        if count > 0 {
-                            Text("\(min(count, 99))")
-                                .porcelainFont(.badge)
-                                .monospacedDigit()
-                                .foregroundStyle(PorcelainMetrics.onAccent)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(PorcelainMetrics.solidAction, in: Capsule())
-                                .offset(x: -3, y: 5)
-                                .accessibilityHidden(true)
-                        }
-                    }
-            }
-            .accessibilityLabel("작업대, 담은 항목 \(count)개")
-            .accessibilityIdentifier("shell.toolbar.workbench")
-        }
-    }
 }
 
 /// 사이드바 한 줄: 같은 높이·정렬·선택 표시. 접힌 사이드바에서는 아이콘만 보인다.
@@ -546,7 +501,6 @@ struct AppShellView: View {
                     // 작업대 입구는 뿌리 화면 머리글 오른쪽 단추가 맡는다(아래 막대에는 없다).
                     VStack(spacing: 0) {
                         content(current: current)
-                            .environment(\.shellWorkbenchEntry, ShellWorkbenchEntry { workbenchSheetPresented = true })
                         bottomBar(current: current)
                     }
                 }
@@ -586,7 +540,7 @@ struct AppShellView: View {
         }
         // 편집기 레일에서 다른 탭을 눌렀을 때: 편집은 보관된 채 해당 탭으로 이동한다.
         // 예전 작업대 탭 요청(.workbench)은 넓은 창에서 오른쪽 작업대를, 좁은 창에서 작업대 시트를 연다.
-        .onChange(of: router.request) { _, tab in
+        .onChange(of: router.request, initial: true) { _, tab in
             guard let tab else { return }
             router.request = nil
             if tab == .workbench {
@@ -721,9 +675,11 @@ struct AppShellView: View {
             Spacer()
             ByungkiThemeControlButton(selectedThemeRawValue: $selectedThemeRawValue)
             Button {
-                router.request = .workbench
+                if showBrand { workbenchSheetPresented = true } else { showWorkbench() }
             } label: {
-                InterfaceIcon(systemName: "tray.2", size: 18)
+                Label("작업대", systemImage: "tray.2")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("작업대")
@@ -757,6 +713,7 @@ struct AppShellView: View {
         ShellSidebarRow(title: "미디어 고르기", icon: "photo.on.rectangle.angled",
                         isSelected: current == .video && router.videoHubChild == .mediaPicker,
                         showsTitle: showsTitle) {
+            railPopoverTab = nil
             router.openVideoPicker(.trailer)
         }
         .accessibilityHint("영상 만들기용 미디어 고르기 화면을 엽니다.")
@@ -1206,7 +1163,8 @@ struct AppShellView: View {
                 } label: {
                     VStack(spacing: 2) {
                         InterfaceIcon(systemName: tab.iconName, size: 26)
-                        Text(tab.title).porcelainFont(.favorite)
+                        Text(tab.title).porcelainFont(.favorite, weight: isActive ? .semibold : .regular)
+                            .multilineTextAlignment(.center)
                     }
                     .foregroundStyle(isActive ? PorcelainMetrics.accent : PorcelainMetrics.secondary)
                     .frame(maxWidth: .infinity, minHeight: 49)
@@ -1214,6 +1172,7 @@ struct AppShellView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
+                .accessibilityIdentifier("shell.tab." + tab.rawValue)
                 .accessibilityAddTraits(isActive ? .isSelected : [])
                 .modifier(PrivacyToolsLongPress(enabled: tab == .settings, fired: $settingsLongPressFired))
             }
@@ -1290,7 +1249,8 @@ private extension View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: action) {
-                        Label("뒤로", systemImage: "chevron.backward")
+                        Label("도구", systemImage: "chevron.backward")
+                            .labelStyle(.titleAndIcon).frame(minHeight: 44)
                     }
                     .accessibilityLabel("도구로 돌아가기")
                 }
@@ -1520,11 +1480,7 @@ struct PhoneRootHeader<Trailing: View>: View {
                 .foregroundStyle(PorcelainMetrics.graphite)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            HStack(spacing: 0) {
-                ShellWorkbenchToolbarButton()
-                trailing()
-            }
-                .fixedSize()
+            trailing().fixedSize()
         }
         .padding(.leading, 16)
         .padding(.trailing, 6)

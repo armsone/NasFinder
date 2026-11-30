@@ -20,6 +20,7 @@ struct VideoTrailerScene: Identifiable {
     var adjustments: TrailerClipAdjustments? = nil
     /// 직접 편집(시간·소리·화면 구성·자막·순서·포함)의 흔적이 있어 출력에 반드시 들어가야 하는 장면. 자동 구성은 false다.
     /// 원본을 읽지 못해도 이 장면은 조용히 빠지지 않는다(복구 후에도 안 되면 오류로 알린다).
+    var followsMovieTime = false
     var keepsInclusion = false
 
     /// 배속을 적용한 출력 길이. `length`는 원본 구간 길이로 그대로 둔다.
@@ -369,6 +370,10 @@ struct VideoTrailerSource: Identifiable {
     /// 1 = 레거시(0.35...0.75 범위), 2 = 현재 정책(0.10...0.95 + 보너스). 새 소스는 2.
     var imageDurationPolicyVersion: Int = 2
     var isImportant: Bool = false
+    /// Available for an authorized Photos asset with native still and paired video resources.
+    var livePhotoID: String?
+    var livePhotoChoice: String?
+    var photoGroup: Int?
     var duration: Double { plan.duration }
 
     /// 추천 및 자동 계획 계산 시 구버전 비율을 안전하게 마이그레이션된 값으로 평가한다.

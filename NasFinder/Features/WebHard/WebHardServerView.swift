@@ -228,7 +228,7 @@ struct WebHardConnectionPanel: View {
                         )
                     }
 
-                    Text("서버 열기")
+                    Text("웹으로 파일 주고받기")
                         .font(.ui(.headline).weight(isEnamel ? .bold : .semibold))
                         .foregroundStyle(isEnamel ? bkCharcoal : Color.primary)
 
@@ -249,9 +249,9 @@ struct WebHardConnectionPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("서버 열기")
+            .accessibilityLabel("웹으로 파일 주고받기")
             .accessibilityValue(isExpanded ? "펼쳐짐" : "접힘")
-            .accessibilityHint(isExpanded ? "서버 열기 설정을 접습니다." : "서버 열기 설정을 펼칩니다.")
+            .accessibilityHint(isExpanded ? "웹 파일 전송 설정을 접습니다." : "웹 파일 전송 설정을 펼칩니다.")
 
             if isExpanded {
                 HStack(spacing: ui(9)) {

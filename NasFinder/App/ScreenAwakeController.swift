@@ -74,6 +74,12 @@ final class ScreenAwakeController: ObservableObject {
     ) {
         self.defaults = defaults
         self.setIdleTimerDisabled = setIdleTimerDisabled
+        #if DEBUG
+        // XCTest의 전경 작업 중에만 유지한다. 사용자 설정에 쓰지 않고 배경 전환 시 정책이 해제한다.
+        if ProcessInfo.processInfo.arguments.contains("-NasFinderUITestKeepAwake") {
+            forcedActivityIDs.insert(UUID())
+        }
+        #endif
         mode = defaults.string(forKey: Self.defaultsKey)
             .flatMap(ScreenAwakeMode.init(rawValue:)) ?? .automatic
     }

@@ -30,6 +30,23 @@ scheme="NasFinder"
 bundle_identifier="com.armsone.nasfinder"
 
 skip_tests="${SKIP_TESTS:-0}"
+movie_test_simulator="${NASFINDER_LOCKED_MOVIE_TEST_SIMULATOR:-}"
+if [[ -n "$movie_test_simulator" ]]; then
+    if [[ "$skip_tests" != 0 || "$full_tests" != 0 || "$device_identifier" == mac ]]; then
+        echo "error: 잠긴 iPhone의 설치 전 검사에는 지원하는 UI 검사 한 건을 지정해 주세요." >&2
+        exit 2
+    fi
+    case "$test_only" in
+        NasFinderUITests/MovieStudioFlowTests/testOnePhotoPlaysForOneMinuteAfterReopening) movie_test_mode=verified-still ;;
+        NasFinderUITests/MovieStudioFlowTests/testAiShotExitReturnsToMovieAndCandidatesStayInStudio) movie_test_mode=capture-exit ;;
+        NasFinderUITests/MovieStudioFlowTests/testFindFilePreviewAndSaveMovie) movie_test_mode=product-flow ;;
+        NasFinderUITests/MovieStudioFlowTests/testHomeModesBuildMoviesAndStartCamera) movie_test_mode=home-modes ;;
+        NasFinderUITests/MovieStudioFlowTests/testProjectAndSceneTimeFromFirstEditorScreen) movie_test_mode=scene-default ;;
+        NasFinderUITests/MovieStudioFlowTests/testProposedMovieTimingAndHighlights) movie_test_mode=duration ;;
+        NasFinderUITests/MovieStudioFlowTests/testHomeChromeAppearance) movie_test_mode=chrome ;;
+        *) echo "error: 이 테스트는 잠긴 iPhone의 시뮬레이터 검사 대상으로 등록되지 않았습니다." >&2; exit 2 ;;
+    esac
+fi
 if [[ "$skip_tests" != "0" && "$skip_tests" != "1" ]]; then
     echo "error: SKIP_TESTS는 0 또는 1이어야 합니다." >&2
     exit 2
@@ -181,7 +198,97 @@ if [[ "$device_identifier" == "mac" ]]; then
     exit 0
 fi
 
-if [[ "$skip_tests" == "1" ]]; then
+require_locked_iphone() {
+    xcrun devicectl device info lockState --device "$device_identifier" --timeout 8 --quiet \
+        --json-output /dev/stdout | python3 -c '
+import json, sys
+state = json.load(sys.stdin)["result"]
+if state["passcodeRequired"] is not True or state["unlockedSinceBoot"] is not True:
+    sys.exit("error: 실물 iPhone이 현재 사용 중일 수 있어 이 경로에서는 설치를 진행하지 않습니다.")
+'
+}
+
+require_idle_iphone() {
+    local idle_status=0
+    python3 - "$device_identifier" "$movie_test_mode" <<'PYTHON' || idle_status=$?
+import json, os, subprocess, sys
+device = sys.argv[1]
+def info(name):
+    data = subprocess.check_output(["xcrun", "devicectl", "device", "info", name, "--device", device,
+                                    "--timeout", "8", "--quiet", "--json-output", "/dev/stdout"])
+    return json.loads(data)["result"]
+state = info("lockState")
+if state["unlockedSinceBoot"] is not True:
+    sys.exit("재시동 후 아직 열리지 않은 기기입니다.")
+if state["passcodeRequired"] is True:
+    if os.environ.get("NASFINDER_PRESERVE_OPEN_TIME_ENTRY") == "1" and any(p.get("executable", "").endswith("/NasFinder.app/NasFinder") for p in info("processes")["runningProcesses"]):
+        sys.exit("기기가 잠겨 있어 기존 편집 화면의 저장 여부를 확인할 수 없습니다. 설치를 보류합니다.")
+    print("설치 안전 확인: 기기가 잠겨 기존 촬영 화면이 배경에 있습니다.")
+elif not any(p.get("executable","").endswith("/NasFinder.app/NasFinder") for p in info("processes")["runningProcesses"]):
+    print("설치 안전 확인: 기기가 열려 있고 기존 NasFinder가 종료되어 있습니다.")
+else:
+    sys.exit(9)
+PYTHON
+    [[ "$idle_status" == 0 ]] && return 0
+    if [[ "$idle_status" != 9 || "${NASFINDER_CONFIRM_IDLE_HOME:-0}" != 1 || ( "$movie_test_mode" != chrome && "$movie_test_mode" != duration && "$movie_test_mode" != scene-default ) ]]; then
+        echo "기기 유휴 상태를 확인할 수 없어 교체를 보류합니다." >&2
+        return 1
+    fi
+
+    # An existing PID may just be the idle home. Check the installed app via
+    # the existing signed UI runner, without deploying the new app or fixtures.
+    local check
+    check="$(mktemp -d "${TMPDIR:-/tmp}/nasfinder-installed-idle.XXXXXX")"
+    python3 - "$derived_data-device/Build/Products" "$check/Installed.xctestrun" <<'PYTHON'
+import plistlib, sys
+from pathlib import Path
+plans = list(Path(sys.argv[1]).glob("NasFinderUITests_iphoneos*.xctestrun"))
+if len(plans) != 1:
+    sys.exit("설치된 앱 확인용 실물 테스트 빌드를 찾지 못했습니다.")
+plan = plistlib.loads(plans[0].read_bytes())
+target = plan["NasFinderUITests"]
+if target["TestHostBundleIdentifier"] != "com.armsone.nasfinder.uitests.xctrunner":
+    sys.exit("기존 iPhone 검사 실행기의 식별자가 다릅니다.")
+for key in ["TestHostPath", "TestBundlePath", "UITargetAppPath", "DependentProductPaths"]:
+    target.pop(key, None)
+target.update(UseDestinationArtifacts=True, UITargetAppBundleIdentifier="com.armsone.nasfinder",
+              TestBundleDestinationRelativePath="__TESTHOST__/PlugIns/NasFinderUITests.xctest",
+              SystemAttachmentLifetime="keepNever", UserAttachmentLifetime="keepNever",
+              PreferredScreenCaptureFormat="screenshots")
+target["EnvironmentVariables"]["NASFINDER_INSTALLED_DEVICE_CHECK"] = "1"
+Path(sys.argv[2]).write_bytes(plistlib.dumps(plan))
+PYTHON
+    local check_method=testPrepareIdleInstalledAppForUpdate
+    if [[ "${NASFINDER_PRESERVE_OPEN_TIME_ENTRY:-0}" == 1 ]]; then check_method=testPrepareVisibleIdleHomeForUpdate; fi
+    "$repository_root/scripts/xcodebuild_project.sh" -quiet -xctestrun "$check/Installed.xctestrun" \
+        -destination "platform=iOS,id=$device_identifier" -parallel-testing-enabled NO \
+        -collect-test-diagnostics never -resultBundlePath "$check/Idle.xcresult" \
+        "-only-testing:NasFinderUITests/MovieStudioFlowTests/$check_method" test-without-building || return 1
+    xcrun xcresulttool get test-results summary --path "$check/Idle.xcresult" | python3 -c '
+import json, sys
+result = json.load(sys.stdin)
+if (result["result"], result["passedTests"], result["totalTestCount"]) != ("Passed", 1, 1):
+    sys.exit("기존 앱의 종료 또는 유휴 상태가 확인되지 않아 교체를 보류합니다.")
+'
+    echo "설치 안전 확인: 기존 앱 실물 화면 검사 통과 · $check/Idle.xcresult"
+}
+
+if [[ -n "$movie_test_simulator" ]]; then
+    # Require a connected physical iPhone in the stated lock condition. The
+    # fixture runner separately verifies the named simulator and its empty slot.
+    xcrun devicectl device info details --device "$device_identifier" --timeout 8 --quiet \
+        --json-output /dev/stdout | python3 -c '
+import json, sys
+hardware = json.load(sys.stdin)["result"]["hardwareProperties"]
+if (hardware["reality"], hardware["deviceType"], hardware["udid"]) != ("physical", "iPhone", sys.argv[1]):
+    sys.exit("error: 설치할 실물 iPhone의 UDID를 지정해 주세요.")
+' "$device_identifier"
+    if [[ "$movie_test_mode" == product-flow || "$movie_test_mode" == home-modes || "$movie_test_mode" == chrome || "$movie_test_mode" == duration || "$movie_test_mode" == scene-default ]]; then require_idle_iphone; else require_locked_iphone; fi
+    echo "[1/5] 검사할 iPhone 시뮬레이터 $movie_test_simulator · 검사 $test_only"
+    echo "      서명 빌드·설치·실행 대상 실물 iPhone $device_identifier"
+    NASFINDER_MOVIE_TEST_LOCK= NASFINDER_STUDIO_TEST_MODE="$movie_test_mode" \
+        "$repository_root/scripts/test_movie_studio_simulator.sh" "$movie_test_simulator"
+elif [[ "$skip_tests" == "1" ]]; then
     echo "[1/5] Tests skipped by user (SKIP_TESTS=1)"
 else
     test_arguments=()
@@ -312,15 +419,24 @@ grep -q '"Name" : "AppIconEnamel"' <<< "$asset_info"
 }
 
 echo "[4/5] Installing verified commit $verified_sha ($device_configuration)"
+codesign --verify --deep --strict "$app_path"
+if [[ "${movie_test_mode:-}" == capture-exit ]]; then require_locked_iphone; fi
+if [[ "${movie_test_mode:-}" == product-flow || "${movie_test_mode:-}" == home-modes || "${movie_test_mode:-}" == chrome || "${movie_test_mode:-}" == duration || "${movie_test_mode:-}" == scene-default ]]; then require_idle_iphone; fi
 xcrun devicectl device install app \
     --device "$device_identifier" \
     "$app_path"
 
 echo "[5/5] Launching the installed app"
-xcrun devicectl device process launch \
-    --terminate-existing \
-    --device "$device_identifier" \
-    "$bundle_identifier"
+if [[ "${movie_test_mode:-}" == capture-exit || "${movie_test_mode:-}" == product-flow || "${movie_test_mode:-}" == home-modes || "${movie_test_mode:-}" == chrome || "${movie_test_mode:-}" == duration || "${movie_test_mode:-}" == scene-default ]]; then
+    # Installation already replaces the old executable. If the user has opened
+    # the new app in the meantime, leave that process and its capture intact.
+    xcrun devicectl device process launch --device "$device_identifier" "$bundle_identifier"
+else
+    xcrun devicectl device process launch \
+        --terminate-existing \
+        --device "$device_identifier" \
+        "$bundle_identifier"
+fi
 
 echo "Verified install complete"
 echo "commit: $verified_sha"

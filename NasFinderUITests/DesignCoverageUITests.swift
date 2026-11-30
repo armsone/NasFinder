@@ -119,7 +119,7 @@ final class DesignCoverageUITests: XCTestCase {
     /// 아이폰은 아래 막대, 넓은 창은 사이드바에서 루트를 연다.
     private func openRoot(_ app: XCUIApplication, _ name: String) {
         // 현재 루트는 도구/파인더/홈/만들기/설정이며 아이폰·넓은 창 모두 같은 이름이다(옛 영상 루트는 만들기).
-        let map = ["영상": "만들기"]
+        let map = ["영상": "영화 만들기", "만들기": "영화 만들기", "파인더": "파일 찾기"]
         _ = tap(app, map[name] ?? name)
     }
 

@@ -134,10 +134,12 @@ private struct FileBrowserPageTitle: View {
 
     var body: some View {
         VStack(spacing: 1) {
-            Text(title)
-                .uiBarFont(.headline)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(title).uiBarFont(.headline).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "magnifyingglass").font(.caption).accessibilityHidden(true)
+            }
 
+            if trafficTracker.totalByteCount > 0 {
             HStack(spacing: ui(7)) {
                 trafficValue(
                     symbol: "arrow.up",
@@ -158,6 +160,9 @@ private struct FileBrowserPageTitle: View {
             .uiBarFont(.caption2)
             .foregroundStyle(PorcelainMetrics.secondary)
             .monospacedDigit()
+            } else {
+                Text("이 폴더 검색").uiBarFont(.caption2).foregroundStyle(PorcelainMetrics.secondary)
+            }
         }
         .frame(maxWidth: ui(230), minHeight: uiBar(44))
         .contentShape(Rectangle())
@@ -877,14 +882,11 @@ struct FileBrowserView: View {
                     if isSelecting && onPickMedia != nil {
                         selectionLayoutMenu
                     } else if isSelecting {
-                        // 고르기 → 작업대 → 만들기/보내기 흐름: 폴더 안에서도 작업대 입구를 둔다(좁은 창에서만 보인다).
-                        ShellWorkbenchToolbarButton()
                         Button("완료") {
                             endSelection()
                         }
                         .disabled(shareCoordinator.isPreparing)
                     } else {
-                        ShellWorkbenchToolbarButton()
                         regularMoreButton
                     }
                 }
@@ -1165,15 +1167,25 @@ struct FileBrowserView: View {
                         phoneHardServerPanel
                             .padding(.horizontal, ui(16))
                             .padding(.vertical, ui(12))
-                        ContentUnavailableView("빈 폴더", systemImage: "folder")
+                        emptyFolder
                             .padding(.vertical, ui(44))
                     }
                 }
             } else {
-                ContentUnavailableView("빈 폴더", systemImage: "folder")
+                emptyFolder
             }
         } else if displayedItems.isEmpty {
-            ContentUnavailableView.search(text: searchText)
+            ContentUnavailableView {
+                Label("검색 결과가 없습니다", systemImage: "magnifyingglass")
+            } description: {
+                Text("‘\(searchText)’에 맞는 항목이 없습니다.")
+            } actions: {
+                Button("이 폴더의 전체 파일 보기") {
+                    searchText = ""
+                    isSearchPresented = false
+                }
+                    .buttonStyle(PorcelainProminentButtonStyle())
+            }
         } else {
             switch style {
             case .list:
@@ -1524,10 +1536,9 @@ struct FileBrowserView: View {
                     // With nothing to paste this button picks files for the current
                     // folder; PhoneHard says so, since that is how files are brought in.
                     CompactPanelButton(
-                        title: isPhoneHard && operationCoordinator.clipboard == nil
-                            ? "가져오기"
-                            : "붙여넣기",
-                        systemImage: isPhoneHard && operationCoordinator.clipboard == nil
+                        title: operationCoordinator.clipboard == nil
+                            ? (isPhoneHard ? "파일 가져오기" : "파일 올리기") : "붙여넣기",
+                        systemImage: operationCoordinator.clipboard == nil
                             ? "doc.badge.plus"
                             : "doc.on.clipboard"
                     ) {
@@ -1757,6 +1768,18 @@ struct FileBrowserView: View {
         await RemoteVideoThumbnailTrafficBudget.sftpShared.reset()
         thumbnailActivity.beginNewSession()
         thumbnailReloadVersion &+= 1
+    }
+
+    private var emptyFolder: some View {
+        ContentUnavailableView {
+            Label("이 폴더가 비어 있습니다", systemImage: "folder")
+        } actions: {
+            if onPickMedia == nil, !isSelecting, canPerformPasteAction {
+                Button(operationCoordinator.clipboard != nil ? "이 폴더에 붙여넣기" :
+                        isPhoneHard ? "폰하드로 파일 가져오기" : "이 폴더에 파일 올리기",
+                       action: performPasteAction).buttonStyle(PorcelainProminentButtonStyle())
+            }
+        }
     }
 
     private var canPerformPasteAction: Bool {
@@ -2645,7 +2668,7 @@ struct FileBrowserView: View {
     private var selectionBar: some View {
         VStack(spacing: ui(8)) {
             HStack(spacing: ui(12)) {
-                Label("\(selectedItemIDs.count)개 선택", interfaceSystemImage: "checkmark.circle.fill")
+                Label(onPickMedia == nil ? "\(selectedItemIDs.count)개 선택" : "이 폴더에서 선택한 항목 \(selectedItemIDs.count)개", interfaceSystemImage: "checkmark.circle.fill")
                     .font(.ui(.subheadline).weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(selectedItemIDs.isEmpty ? .secondary : .primary)
@@ -2672,16 +2695,11 @@ struct FileBrowserView: View {
                 }
                 .buttonStyle(PorcelainProminentButtonStyle())
                 .disabled(selectedItems.allSatisfy { $0.isDirectory || !$0.isTrailerEligible })
-                Button {
-                    presentWorkbenchAdd(keepsSelection: true)
-                } label: {
-                    Text("작업대에 담기").frame(maxWidth: .infinity, minHeight: ui(32))
+                if !selectedItems.isEmpty {
+                    Menu("선택한 항목 더 보기", systemImage: "ellipsis.circle") {
+                        Button("이 선택을 작업대에 담기", systemImage: "tray.2") { presentWorkbenchAdd(keepsSelection: true) }
+                    }.font(.footnote).frame(minHeight: 44)
                 }
-                .buttonStyle(.bordered)
-                .disabled(selectedItems.isEmpty)
-                Text("폴더를 열어 사진·영상을 고르세요. 선택한 항목만 가져오며 원본은 바뀌지 않습니다.")
-                    .font(.ui(.caption2)).foregroundStyle(PorcelainMetrics.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: ui(20)) {
@@ -2719,7 +2737,7 @@ struct FileBrowserView: View {
                     }
                     .disabled(selectedItems.isEmpty)
 
-                    selectionActionButton(projectSink == nil ? "바로 영상 제작" : "현재 프로젝트에 추가", systemImage: "film") {
+                    selectionActionButton(projectSink == nil ? "초안 보기" : "현재 프로젝트에 추가", systemImage: "film") {
                         guard canBeginUserPresentation else { return }
                         let clips = selectedItems.filter(\.isTrailerEligible)
                         guard !clips.isEmpty, clips.count == selectedItems.count else { return }

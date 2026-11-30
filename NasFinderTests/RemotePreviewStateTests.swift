@@ -1689,11 +1689,287 @@ final class RemotePreviewStateTests: XCTestCase {
         }
     }
 
-    private func makeTinyMOV() async throws -> URL {
+    func testNamedMovieGroupRetainsProjectWhenRemovedOrDissolved() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+        let movie = directory.appendingPathComponent("original.mp4")
+        let original = Data("synthetic user project media".utf8)
+        try original.write(to: movie)
+        let url = directory.appendingPathComponent("groups.json")
+        let store = MovieProjectGroupStore(file: url)
+        store.create("가족 여행", isPrivate: true)
+        let group = try XCTUnwrap(store.groups.first)
+        let project = UUID()
+        store.set(project, in: group.id, included: true)
+        store.set(project, in: group.id, included: true)
+        store.rename(group.id, name: "겨울 여행")
+        let reloaded = MovieProjectGroupStore(file: url)
+        XCTAssertEqual(reloaded.groups.first?.projectIDs, [project])
+        XCTAssertEqual(reloaded.groups.first?.name, "겨울 여행")
+        XCTAssertEqual(reloaded.groups.first?.isPrivate, true)
+        reloaded.set(project, in: group.id, included: false)
+        XCTAssertTrue(try XCTUnwrap(reloaded.groups.first).projectIDs.isEmpty)
+        reloaded.set(project, in: group.id, included: true)
+        reloaded.dissolve(group.id)
+        XCTAssertTrue(MovieProjectGroupStore(file: url).groups.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: movie), original)
+        let bad = Data("unreadable previous file".utf8)
+        try bad.write(to: url, options: .atomic)
+        MovieProjectGroupStore(file: url).create("new", isPrivate: false)
+        XCTAssertEqual(try Data(contentsOf: url), bad)
+    }
+
+    func testPersonalTextMarkRendersInPreviewAndExportAtSelectedPosition() async throws {
+        var mark = MovieTextMark()
+        mark.text = "MY FILM"
+        XCTAssertNil(mark.caption)
+        mark.enabled = true
+        mark.row = 0
+        mark.column = 4
+        try await assertMark(mark, matches: { $0 > 200 && $1 > 200 && $2 > 200 })
+    }
+
+    func testPersonalLogoRendersInPreviewAndExportAfterProjectRoundTrip() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 32), format: format).image { context in
+            UIColor.magenta.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+        }
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: original) }
+        let bytes = try XCTUnwrap(image.pngData())
+        try bytes.write(to: original)
+        var logo = MovieLogoMark()
+        logo.png = try MovieLogoImage(reading: original).png
+        logo.imageID = UUID()
+        XCTAssertFalse(logo.isVisible)
+        logo.enabled = true
+        logo.row = 0
+        logo.column = 4
+        var mark = MovieTextMark()
+        mark.logo = logo
+        try await assertMark(mark, matches: { $0 > 170 && $1 < 90 && $2 > 145 })
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        logo.enabled = false
+        mark.logo = logo
+        XCTAssertNil(mark.rendered)
+    }
+
+    func testWholeMovieTimeIncludesManualAndKeepsSourceRange() throws {
+        let analysis = AudioAnalysisResult(waveform: [], peakTime: 0, peakTimes: [], audioAvailability: .unknown, highlightSource: .fallback)
+        let url = URL(fileURLWithPath: "/fixture")
+        let photo = VideoTrailerSource(id: 1, name: "A", url: url, plan: VideoTrailerPlan(analysis: analysis, duration: 4), isImage: true)
+        let movie = VideoTrailerSource(id: 2, name: "B", url: url, plan: VideoTrailerPlan(analysis: analysis, duration: 9))
+        var locked = TrailerEditScene(id: 2, sourceID: 2, start: 1, length: 4)
+        locked.manual.insert(.timing)
+        var scenes = [TrailerEditScene(id: 1, sourceID: 1, start: 0, length: 1), locked]
+        let actual = MovieDurationEditor.fit(&scenes, sources: [photo, movie], target: 12, intro: 1, outro: 2, voiceEnd: 0)
+        XCTAssertEqual(actual, 12, accuracy: 0.001)
+        XCTAssertEqual(scenes[1].manual, locked.manual)
+        XCTAssertEqual(scenes[0].length + scenes[1].length, 9, accuracy: 0.001)
+        let shortest = MovieDurationEditor.fit(&scenes, sources: [photo, movie], target: 0.1, intro: 1, outro: 2, voiceEnd: 0)
+        XCTAssertEqual(shortest, 0.1, accuracy: 0.001)
+        XCTAssertEqual(scenes[1].manual, locked.manual)
+    }
+
+    func testMoviePresetsUsePlayableSamplesAndOwnShortcuts() async throws {
+        for sample in MovieSampleTrack.allCases {
+            let selected = try XCTUnwrap(sample.selection)
+            let duration = try await TrailerMusic.usableDuration(of: selected.url)
+            XCTAssertEqual(selected.duration, duration, accuracy: 0.15)
+        }
+        XCTAssertEqual(MovieStudioShortcut(url: URL(string: "nasfinder://quick")!), .quick)
+        XCTAssertEqual(MovieStudioShortcut(url: URL(string: "nasfinder://aishot")!), .aishot)
+        XCTAssertNil(MovieStudioShortcut(url: URL(string: "hanclip://quick")!))
+        XCTAssertNil(MovieStudioShortcut(url: URL(string: "nasfinder://photo?source=unknown")!))
+    }
+
+    func testMovieStillCanHoldOneMinuteAndVideoKeepsItsSourceLimit() throws {
+        let analysis = AudioAnalysisResult(waveform: [], peakTime: 0, peakTimes: [], audioAvailability: .unknown, highlightSource: .fallback)
+        var photo = VideoTrailerSource(id: 1, name: "Photo", url: URL(fileURLWithPath: "/fixture"),
+                                      plan: VideoTrailerPlan(analysis: analysis, duration: 4), isImage: true)
+        var row = TrailerEditScene(id: 1, sourceID: 1, start: 0, length: 1)
+        var rows = [row]
+        XCTAssertEqual(MovieDurationEditor.fit(&rows, sources: [photo], target: 60, intro: 0, outro: 0, voiceEnd: 0), 60, accuracy: 0.001)
+        MovieDurationEditor.resize(&row, source: photo, output: 60)
+        XCTAssertEqual(TrailerPreparedPlan.manual([row], sources: [photo]).first?.length, 60)
+        let restored = try JSONDecoder().decode(TrailerEditScene.self, from: JSONEncoder().encode(row))
+        XCTAssertEqual(TrailerSceneEditor.sceneDurationBounds(scene: restored, source: photo).maximum, 60)
+        XCTAssertEqual(TrailerPreparedPlan.manual([restored], sources: [photo]).first?.length, 60)
+        photo.isImage = false
+        MovieDurationEditor.resize(&row, source: photo, output: 60)
+        XCTAssertEqual(row.length, 4)
+    }
+
+    func testMovieBatchKeepsOriginalsAndUndoRestoresSelectedRanges() {
+        let analysis = AudioAnalysisResult(waveform: [], peakTime: 4, peakTimes: [4, 8],
+                                          audioAvailability: .unknown, highlightSource: .fallback)
+        let source = VideoTrailerSource(id: 0, name: "A", url: URL(fileURLWithPath: "/fixture"), plan: VideoTrailerPlan(analysis: analysis, duration: 12))
+        var initial = TrailerSettingsDraft(sources: [source], total: 4, clipLength: 2, aspectRatio: nil, music: nil)
+        initial.scenes = [TrailerEditScene(id: 0, sourceID: 0, start: 2, length: 2, actionStart: 3, actionEnd: 4),
+                          TrailerEditScene(id: 1, sourceID: 0, start: 7, length: 2, actionStart: 8, actionEnd: 9)]
+        var updated = initial
+        var scenes = initial.scenes!
+        var next = 2
+        XCTAssertEqual(MovieBatchRange.full.apply(sources: [source], clipLength: 2, scenes: &scenes, nextID: &next), 1)
+        XCTAssertEqual(scenes.count, 1)
+        XCTAssertEqual(scenes[0].length, 12)
+        XCTAssertTrue(scenes[0].timingProtected)
+        updated.scenes = scenes
+        let history = TrailerEditHistory()
+        history.reset(to: initial)
+        history.observe(updated)
+        XCTAssertEqual(history.undo(current: updated)?.scenes, initial.scenes)
+        let full = scenes
+        XCTAssertEqual(MovieBatchRange.selected.apply(sources: [source], clipLength: 2, scenes: &scenes, nextID: &next), 1)
+        XCTAssertEqual(scenes.map(\.start), [2, 7])
+        XCTAssertEqual(scenes.map(\.length), [2, 2])
+        scenes[0].manual.insert(.timing)
+        let manuallyEdited = scenes
+        XCTAssertEqual(MovieBatchRange.divided.apply(sources: [source], clipLength: 2, scenes: &scenes, nextID: &next), 0)
+        XCTAssertEqual(scenes, manuallyEdited)
+        XCTAssertEqual(full[0].actionStart, 3)
+        XCTAssertEqual(full[0].actionEnd, 9)
+    }
+
+    func testSlowMovieExportsEveryFrameThroughItsRequestedEnd() async throws {
+        let source = try await makeTinyMOV()
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: output)
+        }
+        let inputTrack = try await AVURLAsset(url: source).loadTracks(withMediaType: .video)
+        let range = try await XCTUnwrap(inputTrack.first).load(.timeRange)
+        var scene = VideoTrailerScene(id: 0, start: range.start.seconds, length: range.duration.seconds)
+        var adjustment = TrailerClipAdjustments()
+        adjustment.rate = range.duration.seconds / 2
+        adjustment.movieTimeRate = true
+        scene.adjustments = adjustment
+        scene.followsMovieTime = true
+        let clip = TrailerComposerClip(scene: scene, url: source, localStart: range.start.seconds, isStill: false, hasSound: false)
+        let plan = try await TrailerAdvancedComposer.build(clips: [clip], renderSize: CGSize(width: 128, height: 128),
+                                                          music: nil, voices: [], activity: [:])
+        let export = try XCTUnwrap(AVAssetExportSession(asset: plan.composition, presetName: AVAssetExportPresetHighestQuality))
+        export.videoComposition = plan.videoComposition
+        export.timeRange = CMTimeRange(start: .zero, duration: plan.duration)
+        export.outputFileType = .mp4
+        export.outputURL = output
+        await export.export()
+        XCTAssertEqual(export.status, .completed, String(describing: export.error))
+        let result = AVURLAsset(url: output)
+        let tracks = try await result.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let written = try await track.load(.timeRange)
+        XCTAssertEqual(written.end.seconds, 2, accuracy: 0.001)
+        let reader = try AVAssetReader(asset: result)
+        let samples = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        reader.add(samples)
+        XCTAssertTrue(reader.startReading())
+        var displayed = Set<Int>()
+        while let buffer = samples.copyNextSampleBuffer() {
+            let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+            if written.containsTime(time) {
+                displayed.insert(Int((time.seconds * 30).rounded()))
+            }
+        }
+        XCTAssertEqual(reader.status, .completed)
+        XCTAssertEqual(displayed.sorted(), Array(0..<60))
+    }
+
+    private func assertMark(_ mark: MovieTextMark, matches: (UInt8, UInt8, UInt8) -> Bool) async throws {
+        let source = try await makeTinyMOV()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let rebuilt = try JSONDecoder().decode(MovieTextMark.self, from: JSONEncoder().encode(mark))
+        XCTAssertEqual(rebuilt, mark)
+        let scene = VideoTrailerScene(id: 1, start: 0, length: 0.1)
+        let clip = TrailerComposerClip(scene: scene, url: source, localStart: 0, isStill: false, hasSound: false)
+        let size = CGSize(width: 480, height: 320)
+        let composed = try await TrailerAdvancedComposer.build(clips: [clip], renderSize: size, music: nil,
+                                                               voices: [], activity: [:], textMark: rebuilt)
+        let instruction = try XCTUnwrap(composed.videoComposition.instructions.first as? TrailerVideoCompositionInstruction)
+        XCTAssertEqual(instruction.captionCues.count, 1)
+        let cue = try XCTUnwrap(instruction.captionCues.first)
+        XCTAssertGreaterThan(cue.frame.midX, size.width / 2)
+        XCTAssertGreaterThan(cue.frame.midY, size.height / 2)
+        let preview = AVAssetImageGenerator(asset: composed.composition)
+        preview.videoComposition = composed.videoComposition
+        let sample = CMTime(value: 1, timescale: 30)
+        let previewImage = try await preview.image(at: sample).image
+        let session = try XCTUnwrap(AVAssetExportSession(asset: composed.composition, presetName: AVAssetExportPresetHighestQuality))
+        session.outputURL = output
+        session.outputFileType = .mp4
+        session.videoComposition = composed.videoComposition
+        await session.export()
+        XCTAssertEqual(session.status, .completed, String(describing: session.error))
+        let saved = try await AVAssetImageGenerator(asset: AVURLAsset(url: output)).image(at: sample).image
+        func matchingPixels(_ image: CGImage) throws -> Int {
+            let width = image.width, height = image.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            try pixels.withUnsafeMutableBytes { raw in
+                let context = try XCTUnwrap(CGContext(data: raw.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            return stride(from: 0, to: pixels.count, by: 4).filter { matches(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) }.count
+        }
+        let inPreview = try matchingPixels(previewImage)
+        let inMovie = try matchingPixels(saved)
+        XCTAssertGreaterThan(inPreview, 6)
+        XCTAssertGreaterThan(inMovie, 6)
+        XCTAssertEqual(Double(inPreview), Double(inMovie), accuracy: max(8, Double(inPreview) * 0.3))
+    }
+
+    func testFinishedMovieRetainsPickerScopeAndReopensPhoneHardCopy() async throws {
+        let movie = try await makeTinyMOV(fileType: .mp4)
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let original = try Data(contentsOf: movie)
+
+        // The file picker captured private mode before receiving the provider's URL.
+        let imported = try await HanClipFinishedMovieImport.save(movie, isPrivate: true)
+        let record = try XCTUnwrap(SharedInbox.records().first { $0.id == imported.id })
+        guard !imported.alreadyPresent, record.originalFilename == movie.lastPathComponent else {
+            XCTFail("The unique test movie must own its own PhoneHard record.")
+            return
+        }
+        defer {
+            XCTAssertNoThrow(try SharedInbox.delete(record))
+            XCTAssertNil(try SharedInbox.records().first { $0.id == record.id })
+        }
+        XCTAssertEqual(record.isPrivate, true)
+        let visible = try await LocalInboxFileService(startedInPrivacyMode: false).list(directory: "/")
+        let item = LocalInboxFileService.browserItem(for: record)
+        XCTAssertFalse(visible.contains { $0.path == item.path })
+        let second = try await HanClipFinishedMovieImport.save(movie, isPrivate: true)
+        XCTAssertTrue(second.alreadyPresent)
+        XCTAssertEqual(second.id, record.id)
+        let reopened = try await LocalInboxFileService(startedInPrivacyMode: true).download(item)
+        XCTAssertNotEqual(reopened.standardizedFileURL, movie.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: reopened), original)
+        let duration = try await AVURLAsset(url: reopened).load(.duration).seconds
+        XCTAssertGreaterThan(duration, 0)
+        XCTAssertEqual(try Data(contentsOf: movie), original)
+    }
+
+    private func makeTinyMOV(fileType: AVFileType = .mov) async throws -> URL {
         let outputURL = FileManager.default.temporaryDirectory
             .appending(path: UUID().uuidString, directoryHint: .notDirectory)
-            .appendingPathExtension("mov")
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+            .appendingPathExtension(fileType == .mp4 ? "mp4" : "mov")
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType)
+        if fileType == .mp4 {
+            let uniqueTag = AVMutableMetadataItem()
+            uniqueTag.identifier = .commonIdentifierTitle
+            uniqueTag.value = outputURL.lastPathComponent as NSString
+            writer.metadata = [uniqueTag]
+        }
 
         do {
             let width = 32

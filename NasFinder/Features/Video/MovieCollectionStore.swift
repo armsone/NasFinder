@@ -42,12 +42,13 @@ enum CollectionReferenceState: Equatable {
     }
 }
 
-/// 추천 썸네일 후보 한 장. 점수는 선명도·노출·해상도로 계산한 값이다(학습 모델이 아니다).
+/// 기기 안에서 분석한 추천 표지와 후보를 고른 엔진.
 struct PosterCandidate: Identifiable, Equatable {
     let id = UUID()
     let data: Data
     let time: Double
     let score: Double
+    var engine: String = "기기 추천"
 }
 
 enum CollectionCompressionOption: String, CaseIterable, Identifiable {
@@ -357,21 +358,26 @@ final class MovieCollectionStore: ObservableObject {
     }
 
     /// 고른 포스터를 저장한다. 같은 이름의 새 파일을 원자적으로 교체하므로 쓰기에 실패해도 이전 포스터가 남는다.
-    func setPoster(_ id: UUID, data: Data) {
-        guard let video = allVideos.first(where: { $0.id == id }) else { return }
+    @discardableResult
+    func setPoster(_ id: UUID, data: Data) -> Bool {
+        guard let video = videos.first(where: { $0.id == id }) else { return false }
         do {
             try data.write(to: posterURL(video), options: .atomic)
             objectWillChange.send()
+            return true
         } catch {
             errorMessage = "포스터를 바꾸지 못했습니다: \(error.localizedDescription)"
+            return false
         }
     }
 
-    /// 추천 썸네일 후보. 영상 길이를 고르게 나눈 장면을 `generation`마다 다른 위치에서 뽑고, 선명도·노출·해상도
-    /// 점수가 높은 순으로 돌려준다. 학습된 Vision 모델은 쓰지 않고 기기 안에서만 처리한다.
-    func posterCandidates(for video: CollectedVideo, generation: Int = 0, count: Int = 6) async -> [PosterCandidate] {
-        guard let url = playbackURL(video) else { return [] }
-        return await PosterCandidateGenerator.candidates(url: url, duration: video.duration, generation: generation, count: count)
+    func posterCandidates(for video: CollectedVideo, generation: Int = 0, count: Int = 16,
+                          excluding previous: [PosterCandidate] = []) async -> [PosterCandidate] {
+        guard videos.contains(where: { $0.id == video.id }), let url = playbackURL(video) else { return [] }
+        let existing = try? Data(contentsOf: posterURL(video))
+        let candidates = await PosterCandidateGenerator.candidates(url: url, duration: video.duration,
+            generation: generation, count: count, excluding: previous, currentPoster: existing)
+        return videos.contains(where: { $0.id == video.id }) ? candidates : []
     }
 
     /// 앱이 소유한 복사본(또는 원본 참조에서 새로 만든 압축본)을 새 파일로 압축한 뒤 성공했을 때만 전환한다.
@@ -477,35 +483,5 @@ final class MovieCollectionStore: ObservableObject {
             }
         }
         return result
-    }
-}
-
-/// 추천 썸네일 후보를 만든다. 기존 `VideoTrailerPhotoQuality`의 선명도·노출·해상도 점수를 재사용하며
-/// Vision 미학 모델은 쓰지 않는다. 다시 만들 때마다(`generation`) 뽑는 위치가 달라져 다른 장면이 나온다.
-enum PosterCandidateGenerator {
-    static func candidates(url: URL, duration: Double, generation: Int, count: Int) async -> [PosterCandidate] {
-        guard duration > 0 else { return [] }
-        let sampleCount = max(count * 2, 8)
-        // 황금비 위상으로 세대마다 겹치지 않는 위치를 고른다.
-        let phase = (Double(generation) * 0.618_033_988).truncatingRemainder(dividingBy: 1)
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 720, height: 1280)
-        var scored: [PosterCandidate] = []
-        for index in 0..<sampleCount {
-            let fraction = min(0.98, max(0.02, (Double(index) + 0.15 + phase * 0.7) / Double(sampleCount)))
-            let seconds = duration * fraction
-            guard let image = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image,
-                  let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else { continue }
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("poster-score-\(UUID().uuidString).jpg")
-            defer { try? FileManager.default.removeItem(at: temp) }
-            var score = 0.0
-            if (try? data.write(to: temp)) != nil,
-               let measured = await VideoTrailerPhotoQuality.measure(fileAt: temp, includeAesthetics: false) {
-                score = measured.qualityScore
-            }
-            scored.append(PosterCandidate(data: data, time: seconds, score: score))
-        }
-        return Array(scored.sorted { $0.score > $1.score }.prefix(count))
     }
 }

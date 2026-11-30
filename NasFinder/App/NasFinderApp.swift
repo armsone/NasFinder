@@ -6,6 +6,9 @@ import WidgetKit
 
 @main
 struct NasFinderApp: App {
+    #if !targetEnvironment(macCatalyst)
+    @UIApplicationDelegateAdaptor(MovieShortcutAppDelegate.self) private var shortcutDelegate
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var connectionStore = ConnectionStore()
     @StateObject private var inboxStore = SharedInboxStore()
@@ -103,6 +106,10 @@ struct NasFinderApp: App {
                     #endif
                 }
                 .onOpenURL { url in
+                    if let shortcut = MovieStudioShortcut(url: url) {
+                        AppShellRouter.shared.openStudioShortcut(shortcut)
+                        return
+                    }
                     if ShareIntentCoordinator.parse(url) != nil {
                         ShareIntentCoordinator.shared.handle(url, router: AppShellRouter.shared)
                         return

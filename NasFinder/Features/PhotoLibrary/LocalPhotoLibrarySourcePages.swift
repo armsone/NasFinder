@@ -47,6 +47,7 @@ struct MediaSourceTabBar: View {
                         }
                         .buttonStyle(.plain)
                         .id(item)
+                        .accessibilityIdentifier("media.source." + item.rawValue)
                         .accessibilityAddTraits(page == item ? .isSelected : [])
                     }
                 }.padding(.horizontal, ui(8))

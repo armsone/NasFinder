@@ -14,9 +14,10 @@ enum MediaError: LocalizedError {
 }
 
 private enum TrailerError: LocalizedError {
-    case exportUnavailable, exportFailed, noUsableSources, outputMissing, intermediateInvalid, musicTooShortForCards, voiceoverMissing, manualSceneUnreadable
+    case exportUnavailable, exportFailed, noUsableSources, outputMissing, intermediateInvalid, musicTooShortForCards, voiceoverMissing, manualSceneUnreadable, requestedVideoDurationMismatch
     var errorDescription: String? {
         switch self {
+        case .requestedVideoDurationMismatch: "저장한 영상의 길이가 설정한 영화 시간과 다릅니다. 원본 영상을 다시 연결하고 저장해 주세요."
         case .manualSceneUnreadable: "직접 고친 장면의 원본을 읽을 수 없어 영상을 완성하지 못했습니다. 프로젝트와 원본은 그대로이니 원본을 다시 가져오거나 그 장면을 직접 빼 주세요."
         case .voiceoverMissing: "음성 해설 파일을 찾을 수 없어 영상을 만들지 못했습니다. 해설을 다시 가져오거나 지워 주세요."
         case .intermediateInvalid: "만든 중간 영상을 읽지 못했습니다. 다시 시도해 주세요."
@@ -139,7 +140,12 @@ enum TrailerPreparedPlan {
         for edit in edits where !edit.excluded {
             guard let source = byID[edit.sourceID] else { continue }
             var scene: VideoTrailerScene
-            if source.isImage {
+            if edit.chosenMovieTime == true {
+                let start = source.isImage ? 0 : min(max(0, edit.start), source.duration)
+                let length = source.isImage ? edit.length : min(edit.length, source.duration - start)
+                guard length.isFinite, length > 0 else { continue }
+                scene = VideoTrailerScene(id: result.count, start: start, length: length)
+            } else if source.isImage {
                 let bounds = TrailerSceneEditor.planDurationBounds(scene: edit, source: source)
                 scene = VideoTrailerScene(id: result.count, start: 0, length: min(bounds.maximum, max(bounds.minimum, edit.length)))
             } else {
@@ -150,6 +156,7 @@ enum TrailerPreparedPlan {
                 scene = VideoTrailerScene(id: result.count, start: start, length: length)
             }
             scene.sourceID = source.id
+            scene.followsMovieTime = edit.chosenMovieTime == true
             scene.keepsInclusion = !edit.isPureAutomatic
             scene.muted = edit.muted && !source.isImage
             scene.fitsFrame = edit.fitsFrame
@@ -182,7 +189,7 @@ enum TrailerPreparedPlan {
                        manual: [TrailerEditScene]? = nil,
                        cardsDuration: Double = 0.0) -> [VideoTrailerScene] {
         let base = base(mode: mode, sources: sources, total: total, clipLength: clipLength, manual: manual)
-        guard let music else { return base }
+        guard let music, !base.contains(where: \.followsMovieTime) else { return base }
         switch music.policy {
         case .fitMusic:
             // 직접 편집한 흔적이 있으면 편집 목록이 곧 최종 계획이다. 두 번째 맞춤이 그 장면을 반복하거나 자르거나 다시 정하지 못하고,
@@ -275,8 +282,10 @@ struct TrailerSettingsDraft {
     var budgetTarget: Double? = nil
     /// 클립 길이 줄에서 마지막으로 숫자를 골랐는지(추천이면 false). 숫자면 예산은 컷을 다시 늘리지 않는다.
     var clipChoiceExplicit = false
+    var projectSceneSeconds: Double? = nil
     /// 독립 음성 해설 1레인. 출력 시간 기준이며 영상 배속과 무관하다.
     var voiceovers: [TrailerVoiceoverTake] = []
+    var textMark: MovieTextMark?
 }
 
 /// What a suspended editor leaves in `TrailerDraftStore` and takes back when it is
@@ -346,13 +355,13 @@ enum TrailerNaming {
         formatter.string(from: date)
     }
 
-    static func defaultDraftTitle(mode: VideoTrailerMode, date: Date = Date()) -> String {
-        let suffix = mode == .mediaMusic ? "뮤비" : "예고편"
+    static func defaultDraftTitle(mode: VideoTrailerMode, date: Date = Date(), generalMovie: Bool = false) -> String {
+        let suffix = mode == .mediaMusic ? "뮤비" : generalMovie ? "영화" : "예고편"
         return "\(baseTimestamp(date: date))-\(suffix)"
     }
 
-    static func outputFilename(mode: VideoTrailerMode, date: Date = Date()) -> String {
-        "\(defaultDraftTitle(mode: mode, date: date)).mp4"
+    static func outputFilename(mode: VideoTrailerMode, date: Date = Date(), generalMovie: Bool = false) -> String {
+        "\(defaultDraftTitle(mode: mode, date: date, generalMovie: generalMovie)).mp4"
     }
 }
 
@@ -367,6 +376,12 @@ enum TrailerEditorArea: String, CaseIterable, Identifiable {
 struct TrailerOutputRevision: Equatable {
     var signature: TrailerDraftSignature
     var mode: VideoTrailerMode
+
+    init(signature: TrailerDraftSignature, mode: VideoTrailerMode) {
+        self.signature = signature
+        self.signature.projectSceneSeconds = nil
+        self.mode = mode
+    }
 }
 
 /// 자막 확인을 기다리는 동작 하나.
@@ -454,6 +469,7 @@ struct VideoTrailerView: View {
     @State private var draft: TrailerSettingsDraft?
     /// This editing session in `TrailerDraftStore`, the same before and after a suspension.
     /// It is also the id of the project saved on disk.
+    @State private var savedLocation: SharedInboxRecord?
     @State private var sessionID: UUID
     @State private var didBegin = false
     /// The user already chose how this showing ends, so `onDisappear` leaves it alone.
@@ -476,11 +492,13 @@ struct VideoTrailerView: View {
     /// 마지막으로 디스크 저장이 확인된 편집 상태. 지금 상태와 같을 때만 "저장됨"이다.
     @State private var savedChangeKey: TrailerProjectChangeKey?
     /// 닫기 전 저장이 실패했다. 저장되지 않은 채 조용히 닫지 않는다.
+    @State private var isPreparingExport = false
     @State private var exitSaveFailed = false
     @State private var exitTab: AppTab?
     /// 이 편집의 비공개 오염 플래그. 프라이버시 모드에서 시작했거나 입력 중 하나라도 비공개 출처이면 켜지고,
     /// 편집본·출력(폰하드 파일)·컬렉션 영상으로 이어진다. 한 번 켜지면 자동으로 풀리지 않는다.
     @State private var originTaint: Bool
+    private let moviePreset: MoviePreset?
     private let keepsSelectionOrder: Bool
     private let isResumed: Bool
     private let reopensSettings: Bool
@@ -489,7 +507,8 @@ struct VideoTrailerView: View {
 
     /// With `resuming` the editor continues that suspended session instead of starting one.
     init(items: [RemoteFileItem], service: any RemoteFileService, mode: VideoTrailerMode = .trailer,
-         keepsSelectionOrder: Bool = false, resuming entry: TrailerDraftEntry? = nil, originPrivate: Bool = false) {
+         keepsSelectionOrder: Bool = false, resuming entry: TrailerDraftEntry? = nil, originPrivate: Bool = false, moviePreset: MoviePreset? = nil, generalMovie: Bool = false) {
+        self.moviePreset = entry == nil ? moviePreset : nil
         self.keepsSelectionOrder = keepsSelectionOrder
         _originTaint = State(initialValue: PrivacyMode.capturedOrigin(inputPrivate: originPrivate
             || entry?.isPrivate == true
@@ -501,7 +520,7 @@ struct VideoTrailerView: View {
         _items = State(initialValue: items)
         _routed = State(initialValue: (service as? TrailerRoutedService) ?? TrailerRoutedService(fallback: service))
         _mode = State(initialValue: persisted.map { $0.record.mode == "mediaMusic" ? .mediaMusic : .trailer } ?? mode)
-        _model = StateObject(wrappedValue: suspended?.model ?? VideoTrailerModel())
+        _model = StateObject(wrappedValue: suspended?.model ?? VideoTrailerModel(generalMovie: persisted?.record.generalMovie ?? (entry == nil && generalMovie)))
         _draft = State(initialValue: suspended?.draft)
         _selectedSceneID = State(initialValue: suspended?.selectedSceneID)
         _sessionID = State(initialValue: entry?.id ?? UUID())
@@ -513,6 +532,7 @@ struct VideoTrailerView: View {
     var body: some View {
         let _ = themeRawValue
         workspace
+            .environment(\.moviePrivateOwner, originTaint)
             .modifier(PreserveMediaNavigation())
             .task { await begin() }
             // Autosave: a short pause after the last real change, with the result shown in the header.
@@ -560,6 +580,9 @@ struct VideoTrailerView: View {
             } message: {
                 Text(projects.state(sessionID).label)
             }
+            .sheet(item: $savedLocation) { record in
+                SavedMovieFolderSheet(recordID: record.id).environmentObject(inboxStore)
+            }
             .sheet(isPresented: $showingAppSettings) {
                 NavigationStack {
                     AppSettingsView(connectionCount: connectionStore.connections.count)
@@ -572,7 +595,7 @@ struct VideoTrailerView: View {
         // 사용자가 정한 이름이 먼저이고, 없으면 만든 시각 기준 기본 이름(yyMMdd-HHmmss-예고편/뮤비)이다.
         projects.records[sessionID]?.customTitle ?? persistedRecord?.customTitle
             ?? TrailerNaming.defaultDraftTitle(
-                mode: mode, date: projects.records[sessionID]?.createdAt ?? persistedRecord?.createdAt ?? sessionStartedAt)
+                mode: mode, date: projects.records[sessionID]?.createdAt ?? persistedRecord?.createdAt ?? sessionStartedAt, generalMovie: model.generalMovie)
     }
 
     private var changeKey: TrailerProjectChangeKey {
@@ -609,6 +632,23 @@ struct VideoTrailerView: View {
         }
         chrome.onRetrySave = { scheduleSave(immediately: true) }
         chrome.onSaveDraft = { runGuarded { _ = Task { @MainActor in await saveDraftNow() } } }
+        chrome.onOpenSavedLocation = {
+            inboxStore.reload()
+            guard inboxStore.errorMessage == nil, let saved = model.savedRecordID, let record = inboxStore.records.first(where: { $0.id == saved }) else {
+                addNotice = "현재 폰하드에서 이 저장본을 찾을 수 없습니다."
+                return
+            }
+            savedLocation = record
+        }
+        chrome.onSaveAndExport = {
+            runGuarded {
+                if isOutputCurrent {
+                    model.save(to: inboxStore, revision: currentRevision, isPrivate: originTaint)
+                } else {
+                    apply(currentDraft(), saveToInbox: true)
+                }
+            }
+        }
         chrome.onCancelWork = { model.cancelCurrentWork() }
         chrome.onRetryRender = { runGuarded(retry) }
         chrome.projectID = sessionID
@@ -714,7 +754,7 @@ struct VideoTrailerView: View {
                 opening: currentDraft(),
                 skippedCount: model.skippedCount,
                 recoveredCount: model.recoveredCount,
-                isBusy: model.isBusy,
+                isBusy: model.isBusy || isPreparingExport,
                 legacyAnalysisPending: model.isRefreshingLegacyAnalysis,
                 status: model.status,
                 exportProgress: model.exportProgress,
@@ -738,7 +778,7 @@ struct VideoTrailerView: View {
                 captionDraft: captionDraft,
                 isOutputCurrent: isOutputCurrent,
                 renderPlan: model.isBusy ? model.renderPlan : [],
-                outputName: model.outputName ?? TrailerNaming.outputFilename(mode: outputMode ?? mode),
+                outputName: model.outputName ?? TrailerNaming.outputFilename(mode: outputMode ?? mode, generalMovie: model.generalMovie),
                 savedFilename: model.isSaved ? model.savedFilename : nil
             )
             .background(PorcelainMetrics.paper)
@@ -974,6 +1014,7 @@ struct VideoTrailerView: View {
         }
         entry.suspendedAt = Date()
         entry.customTitle = projects.records[sessionID]?.customTitle
+        entry.generalMovie = model.generalMovie
         entry.isPrivate = originTaint ? true : nil
         TrailerDraftStore.shared.suspend(entry)
         // Leaving always saves what is on screen, without waiting for the autosave pause.
@@ -1065,7 +1106,7 @@ struct VideoTrailerView: View {
         let before = TrailerOutputRevision(signature: current.signature, mode: mode)
         let automatic = TrailerPreparedPlan.scenes(mode: mode, sources: current.sources, total: current.total,
                                                    clipLength: current.clipLength, music: current.music)
-        current.beginSceneEditing(mode: mode)
+        if let moviePreset { moviePreset.apply(to: &current) } else { current.beginSceneEditing(mode: mode) }
         // 음악 길이 맞춤이면 전체 추천에서 옮긴 장면을 보호 구간을 지키며 음악에 맞춘다(필요하면 반복 횟수를 올린다).
         if mode == .trailer, var selection = current.music, selection.policy == .fitMusic, selection.duration > 0,
            var edited = current.scenes {
@@ -1086,7 +1127,7 @@ struct VideoTrailerView: View {
                                                 clipLength: current.clipLength, music: current.music, manual: current.scenes)
         let startsHistory = !history.canUndo
         draft = current
-        if Self.samePlan(automatic, seeded) {
+        if moviePreset == nil && Self.samePlan(automatic, seeded) {
             model.carryOutputRevision(from: before, to: TrailerOutputRevision(signature: current.signature, mode: mode))
         }
         // 처음 옮긴 목록은 되돌리기 단계가 아니다. 되돌리기 직후 다시 옮긴 것은 그 되돌리기와 한 단계로 묶인다.
@@ -1112,8 +1153,9 @@ struct VideoTrailerView: View {
 
     /// Makes the video from the draft exactly as it stands. The draft is kept whatever
     /// the outcome, so a failure never costs the user their order, lengths or music.
-        private func apply(_ draft: TrailerSettingsDraft) {
-        guard !draft.sources.isEmpty else { return }
+    private func apply(_ draft: TrailerSettingsDraft, saveToInbox: Bool = false) {
+        guard !draft.sources.isEmpty, !model.isBusy, !isPreparingExport else { return }
+        isPreparingExport = true
         presentedSettings = nil
         outputMode = mode
         self.draft = draft
@@ -1128,12 +1170,16 @@ struct VideoTrailerView: View {
         // Value copies of everything the render reads (scenes with their captions, options,
         // music): later edits never change a running render.
         Task { @MainActor in
-            guard await saveDraftNow() else { return }
+            defer { isPreparingExport = false }
+            guard await saveDraftNow(), !exitHandled, revision == currentRevision else { return }
             model.start(items: items, service: service, mode: mode, generate: true, sourceOrder: reconciled.map(\.id),
                         total: draft.total, clipLength: draft.clipLength, aspectRatio: draft.aspectRatio, music: draft.music,
                         manualScenes: draft.scenes, draftSources: reconciled, revision: revision,
                         introCard: draft.introCard, outroCard: draft.outroCard,
-                        voiceovers: draft.voiceovers)
+                        voiceovers: draft.voiceovers, textMark: draft.textMark?.rendered, onGenerated: {
+                            guard saveToInbox, !exitHandled, revision == currentRevision else { return }
+                            model.save(to: inboxStore, revision: revision, isPrivate: originTaint)
+                        })
             if dropsSources { history.reset(to: draft) }
         }
     }
@@ -1527,11 +1573,11 @@ private struct TrailerWorkspacePreview: View {
         .overlay(alignment: .topTrailing) {
             if isFullscreen && outputURL == nil {
                 Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .bold))
+                    Label("전체 화면 닫기", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Color.black.opacity(0.65)))
+                        .padding(.horizontal, 10).frame(minHeight: 44)
+                        .background(.black.opacity(0.65), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .padding(ui(16))
@@ -1642,8 +1688,8 @@ private struct TrailerSettingsHost: View {
             introCard: binding.introCard,
             outroCard: binding.outroCard,
             budgetTarget: binding.budgetTarget,
-            clipChoiceExplicit: binding.clipChoiceExplicit,
-            voiceovers: binding.voiceovers
+            clipChoiceExplicit: binding.clipChoiceExplicit, projectSceneSeconds: binding.projectSceneSeconds,
+            voiceovers: binding.voiceovers, textMark: binding.textMark
         )
         .scrollContentBackground(isPorcelain ? .hidden : .automatic)
         .background(isPorcelain ? PorcelainMetrics.paper : Color.clear)
@@ -1700,7 +1746,9 @@ private struct VideoTrailerSettings: View {
     @Binding var outroCard: TrailerTitleCard
     @Binding var budgetTarget: Double?
     @Binding var clipChoiceExplicit: Bool
+    @Binding var projectSceneSeconds: Double?
     @Binding var voiceovers: [TrailerVoiceoverTake]
+    @Binding var textMark: MovieTextMark?
     @EnvironmentObject private var inboxStore: SharedInboxStore
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.light.rawValue
     @State private var showingMusicPicker = false
@@ -1816,15 +1864,18 @@ private struct VideoTrailerSettings: View {
         case clips = "클립"
         case caption = "자막"
         case music = "음악"
-        case screen = "화면"
+        case screen = "비율·구도"
         case effects = "효과"
 
         var id: String { rawValue }
     }
 
     @State private var activeTab: VideoTrailerTab = .clips
-    /// iPhone 좁은 화면의 상세 도구 패널 열림 상태. 선택 중인 도구를 다시 누르면 닫혀 미리보기가 커진다.
-    @State private var isPhoneToolOpen: Bool = true
+    /// 좁은 화면에서 도구 본문만 접는다. 미리보기와 타임라인의 위치는 유지한다.
+    @State private var isPhoneToolOpen: Bool = false
+    @State private var showsWideSceneList = false
+    @State private var explicitlySelectedSceneID: Int?
+    @State private var showsSceneAdjustment = false
     @State private var phoneCaptionStyleOpen = false
     @State private var phoneCaptionDetailOpen = false
     /// 지금 편집 본문이 폰 폭인지. 폰 폭에서는 제목에 자리를 주려고 클립 추가를 클립 탭 안에 둔다.
@@ -1931,6 +1982,7 @@ private struct VideoTrailerSettings: View {
         var total: Double
         var clipLength: Double
         var sceneLooks: [LiveSceneLook]
+        var liveChoices: [String?]
     }
 
     private struct LiveSceneLook: Equatable {
@@ -1948,7 +2000,7 @@ private struct VideoTrailerSettings: View {
             sceneLooks: (scenes ?? []).map {
                 LiveSceneLook(id: $0.id, muted: $0.muted, volume: $0.volume,
                               fitsFrame: $0.fitsFrame, offsetX: $0.offsetX, offsetY: $0.offsetY)
-            })
+            }, liveChoices: sources.map(\.livePhotoChoice))
     }
 
     private var isLiveTab: Bool { activeTab == .music || activeTab == .screen }
@@ -2081,15 +2133,15 @@ private struct VideoTrailerSettings: View {
 
     private var createBar: some View {
         let isShowingOutput: Bool = previewingOutput && isOutputCurrent && outputURL != nil
-        let saveTitle: String = isSaved ? "폰하드에 저장됨" : isBusy ? "폰하드에 저장 중…" : "폰하드에 저장"
+        let saveTitle: String = isSaved ? "폰하드에서 보기" : isBusy ? "폰하드에 저장 중…" : "폰하드에 저장"
 
         return HStack(spacing: 8) {
             if isShowingOutput, let outputURL {
-                Button { onSave?() } label: {
-                    footerButtonLabel(title: saveTitle, systemImage: isSaved ? "checkmark.circle" : "square.and.arrow.down", isProminent: true)
+                Button { if isSaved { chrome.onOpenSavedLocation() } else { onSave?() } } label: {
+                    footerButtonLabel(title: saveTitle, systemImage: isSaved ? "folder" : "square.and.arrow.down", isProminent: true)
                 }
                 .buttonStyle(.plain)
-                .disabled(isBusy || isSaved || onSave == nil)
+                .disabled(isBusy || (!isSaved && onSave == nil))
 
                 ShareLink(item: outputURL) {
                     footerButtonLabel(title: "공유", systemImage: "square.and.arrow.up", isProminent: false)
@@ -2163,13 +2215,15 @@ private struct VideoTrailerSettings: View {
         }
     }
     private var actualTotal: Double {
-        proposal.isEmpty ? 0 : TrailerSceneEditor.outputBodyDuration(planned: proposal, outroLength: outroCard.isEnabled ? outroCard.duration : 0) + cardsDuration
+        guard !proposal.isEmpty else { return 0 }
+        let visual = TrailerSceneEditor.outputBodyDuration(planned: proposal, outroLength: outroCard.isEnabled ? outroCard.duration : 0) + cardsDuration
+        return max(visual, voiceovers.compactMap(\.requiredOutputEnd).max() ?? 0)
     }
     private var sceneSummary: String {
         let cardCount = (introCard.isEnabled ? 1 : 0) + (outroCard.isEnabled ? 1 : 0)
         let totalCount = proposal.count + cardCount
         let cardSuffix = cardCount > 0 ? " (카드 \(cardCount))" : ""
-        if mode == .mediaMusic { return "\(totalCount)장면 · 원본 그대로\(cardSuffix)" }
+        if mode == .mediaMusic { return "\(totalCount)장면\(cardSuffix)" }
         // 직접 편집한 장면은 길이가 저마다 달라 장면 수만 보인다.
         if photoOnly || scenes != nil { return "\(totalCount)장면\(cardSuffix)" }
         return "\(totalCount)장면 · \(clipLength.formatted(.number.precision(.fractionLength(0...1))))초씩\(cardSuffix)"
@@ -2196,25 +2250,7 @@ private struct VideoTrailerSettings: View {
     private var percent: Double { originalTotal > 0 ? actualTotal / originalTotal * 100 : 0 }
     // Only real video durations bound the clip length; manual maximum is longest valid remaining span;
     // photos-only base ceiling 30.
-    private var maximumClipLength: Double {
-        if let editScenes = scenes {
-            let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let videoSpans = editScenes.filter { !$0.excluded }.compactMap { scene -> Double? in
-                guard let source = byID[scene.sourceID], !source.isImage, source.duration > 0 else { return nil }
-                return max(0.0, source.duration - scene.start)
-            }
-            if let longest = videoSpans.max(), longest > 0 {
-                return longest
-            }
-            return 30.0
-        } else {
-            let videoDurations = sources.filter { !$0.isImage && $0.duration > 0 }.map(\.duration)
-            if let maxDuration = videoDurations.max(), maxDuration > 0 {
-                return maxDuration
-            }
-            return 30.0
-        }
-    }
+
     private var excludedCount: Int { sources.filter { source in !baseProposal.contains { $0.sourceID == source.id } }.count }
 
     private var musicSection: some View {
@@ -2276,6 +2312,10 @@ private struct VideoTrailerSettings: View {
             }
             autoDuckToggle
             musicLevelSlider
+            Toggle("음악 서서히 시작", isOn: Binding(get: { self.music?.fadeIn ?? true }, set: { self.music?.fadeIn = $0 }))
+                .font(.ui(.subheadline))
+            Toggle("음악 서서히 끝내기", isOn: Binding(get: { self.music?.fadeOut ?? true }, set: { self.music?.fadeOut = $0 }))
+                .font(.ui(.subheadline))
             if music.policy == .fitMusic {
                 let count = max(1, music.fitCount)
                 let musicWhole = music.duration * Double(count)
@@ -2318,7 +2358,6 @@ private struct VideoTrailerSettings: View {
         // 대상은 분석을 기다리기 전에 정한다: 체크로 고른 클립이 있으면 그 클립만, 없으면 모든 클립(보호된 클립은 어느 쪽이든 그대로).
         // 기다리는 동안 선택이 바뀌어도 대상은 그대로이고, 장면 목록이 바뀌면 아래 서명 비교가 결과를 버린다.
         let targetIDs: Set<Int>? = isSelectingScenes && !selectedSceneIDs.isEmpty ? selectedSceneIDs : nil
-        let protectedNote: String
         if let editScenes = scenes {
             let counts = TrailerSceneEditor.automationCounts(ids: targetIDs ?? Set(editScenes.map(\.id)), in: editScenes)
             // 포함된 클립이 하나도 없으면 비싼 분석과 맞춤 전에 이유를 알리고 끝낸다.
@@ -2336,12 +2375,10 @@ private struct VideoTrailerSettings: View {
                     fitManualScenesToMusic()
                 }
                 syncTotalToIncludedScenes()
-                tempoNotice = "\(targetIDs == nil ? "모든" : "고른") 클립 \(counts.protected)개의 시간이 고정돼 있어 박자에 맞춘 전환은 바꾸지 않고 길이 맞춤을 마무리했어요. \(actualResultLine)."
+                tempoNotice = "\(targetIDs == nil ? "모든" : "고른") 클립 \(counts.protected)개의 길이 맞춤을 마무리했어요. \(actualResultLine)."
                 return
             }
-            protectedNote = counts.protected > 0 ? " 보호된 클립 \(counts.protected)개는 그대로 두었습니다." : ""
-        } else {
-            protectedNote = ""
+
         }
         isAnalyzingTempo = true
 
@@ -2408,7 +2445,7 @@ private struct VideoTrailerSettings: View {
                     syncTotalToFit(self.music)
                     let unalignedNote = result.unalignedCount > 0 ? " \(result.unalignedCount)개는 원본 길이 안에서 닿는 비트가 없어 그대로 두었습니다." : ""
                     let residualNote = result.fitResidual != 0 ? " 음악 길이와 \(String(format: "%.1f", abs(result.fitResidual)))초 차이가 남았습니다." : ""
-                    tempoNotice = "\(result.adjustedCount)개 장면을 원본 길이 범위 안에서 음악 비트에 맞췄습니다. 시작 위치·자막·순서는 보존됩니다.\(protectedNote)\(unalignedNote)\(residualNote) \(actualResultLine)."
+                    tempoNotice = "\(result.adjustedCount)개 장면을 원본 길이 범위 안에서 음악 비트에 맞췄습니다. 시작 위치·자막·순서는 보존됩니다.\(unalignedNote)\(residualNote) \(actualResultLine)."
                 } else {
                     if result.unalignedCount > 0 {
                         tempoNotice = "원본 길이 안에서 닿는 비트가 없어 기존 길이를 유지했습니다."
@@ -2546,6 +2583,17 @@ private struct VideoTrailerSettings: View {
         }
         .onChange(of: isOutputCurrent) { _ in finishLivePreviewIfNeeded() }
         .onChange(of: timelineBridge.currentSeconds) { seconds in
+            if explicitlySelectedSceneID == nil, timelineBridge.followsPlayingScene, timelineBridge.isPlaying, !captionDraft.isDirty {
+                let segments = timelineSegments
+                var end = 0.0
+                if let next = segments.first(where: { segment in
+                    end += segment.timelineLength
+                    return seconds < end
+                })?.sceneID, next != selectedSceneID {
+                    selectedSceneID = next
+                    restoreCaptionDraftFromSelectedScene()
+                }
+            }
             guard previewingOutput, isOutputCurrent, timelineBridge.hasPlayer else { return }
             playbackMemo = (seconds, timelineBridge.isPlaying)
         }
@@ -2573,6 +2621,8 @@ private struct VideoTrailerSettings: View {
                 var next = picked
                 next?.autoDuck = music?.autoDuck ?? true
                 next?.level = music?.level ?? 1
+                next?.fadeIn = music?.fadeIn ?? true
+                next?.fadeOut = music?.fadeOut ?? true
                 music = next
                 syncTotalToFit(music)
                 fitManualScenesToMusic()
@@ -2609,8 +2659,7 @@ private struct VideoTrailerSettings: View {
             if let cached = outputPlaybackOwner.cachedURL, cached != newURL {
                 outputPlaybackOwner.cleanup()
             }
-            // 폰: 편집 중 줄여 둔 손잡이 높이가 완성 영상까지 이어지지 않게 기본 높이로 돌아간다(넓은 화면은 그대로).
-            if isPhoneWidth, newURL != nil { previewHeight = nil }
+
         }
         .navigationTitle(settingsTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -2631,18 +2680,37 @@ private struct VideoTrailerSettings: View {
                     #endif
                 }
             }
+            #if targetEnvironment(macCatalyst)
             if !(previewingOutput && isOutputCurrent && outputURL != nil) {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(isBusy ? "내보내는 중…" : "내보내기", action: startExport)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(exportBlocked || isBusy)
-                        .accessibilityLabel("영상으로 내보내기")
-                }
+                ToolbarItem(placement: .primaryAction) { Button("저장·공유 선택", action: startExport).disabled(exportBlocked || isBusy) }
             }
-            // iPhone/iPad full-screen editor needs its own theme entry; Mac uses the global one.
-            #if !targetEnvironment(macCatalyst)
+            #else
             ToolbarItem(placement: .primaryAction) {
-                ByungkiThemeControlButton(selectedThemeRawValue: $selectedThemeRawValue)
+                Menu {
+                    Button("저장·공유 선택", systemImage: "square.and.arrow.up", action: startExport).disabled(exportBlocked || isBusy)
+                    Menu("테마", systemImage: "circle.lefthalf.filled") {
+                        Picker("테마", selection: $selectedThemeRawValue) {
+                            ForEach(AppThemePreference.allCases) { theme in Text(theme.title).tag(theme.rawValue) }
+                        }
+                    }
+                    Button("되돌리기", systemImage: "arrow.uturn.backward", action: chrome.onUndo).disabled(!chrome.canUndo)
+                    Button("다시 실행", systemImage: "arrow.uturn.forward", action: chrome.onRedo).disabled(!chrome.canRedo)
+                } label: { Image(systemName: "ellipsis").frame(minWidth: 32, minHeight: 44) }
+                .accessibilityLabel("편집 더 보기")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                let saved = isSaved && isOutputCurrent
+                Button {
+                    if saved { chrome.onOpenSavedLocation() }
+                    else if applyPendingCaptionAction() { chrome.onSaveAndExport() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: saved ? "checkmark" : "tray.and.arrow.down")
+                        Text(saved ? "저장됨" : "저장")
+                    }.font(.subheadline.weight(.semibold)).fixedSize()
+                }
+                .tint(MoviePalette.teal).buttonStyle(.borderedProminent).disabled(exportBlocked || isBusy)
+                .accessibilityLabel(saved ? "저장됨" : "폰하드에 저장")
             }
             #endif
         }
@@ -2674,7 +2742,7 @@ private struct VideoTrailerSettings: View {
                 areaContent(size: proxy.size)
                     .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
             }
-            if !isPreviewFullscreen, showsCreateBar {
+            if !isPreviewFullscreen, !phoneWidth, showsCreateBar {
                 Divider()
                 createBar
             }
@@ -2687,7 +2755,7 @@ private struct VideoTrailerSettings: View {
         #if targetEnvironment(macCatalyst)
         return true
         #else
-        return width >= splitLayoutMinimumWidth
+        return false
         #endif
     }
 
@@ -2695,7 +2763,7 @@ private struct VideoTrailerSettings: View {
         HStack {
             Picker("편집 탭", selection: $activeTab) {
                 ForEach(VideoTrailerTab.allCases) { tab in
-                    Text(tab == .caption ? "자막·구간" : tab.rawValue).tag(tab)
+                    Text(tab == .clips ? "장면 목록" : (tab == .caption ? "자막·구간" : tab.rawValue)).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
@@ -2865,6 +2933,121 @@ private struct VideoTrailerSettings: View {
         #endif
     }
 
+    private var mainTimingControls: some View { timingControls(.all) }
+
+    private func timingControls(_ section: MovieTimingSection) -> some View {
+        MovieDurationControls(section: section, includedCount: (scenes ?? []).filter { !$0.excluded }.count, whole: actualTotal, sceneDefault: projectSceneSeconds, suggestedDefault: clipLength,
+                              musicLength: music?.duration, strategyPlan: proposedMovieTime, defaultPlan: proposedSceneDefault,
+                              makePreview: { plan in
+                                  guard plan.changed else { return draftPreviewInput }
+                                  return makeDraftPreview(edits: plan.edits, planned: TrailerPreparedPlan.manual(plan.edits, sources: sources), timing: plan)
+                              }, aspect: aspectRatio, pausePreview: {
+                                  timelineBridge.pauseHandler?()
+                                  pauseRequest += 1
+                              }, setWhole: changeMovieTime, setDefault: changeSceneDefault)
+    }
+
+    private func proposedSceneDefault(_ seconds: Double) -> MovieSceneDefaultPlan {
+        let edits = scenes ?? TrailerPreparedPlan.seedEdits(mode: mode, sources: sources, total: total, clipLength: clipLength, music: music)
+        var plan = MovieDurationEditor.sceneDefaultPlan(seconds, previous: projectSceneSeconds, scenes: edits, sources: sources,
+            intro: introCard.isEnabled ? introCard.duration : 0, outro: outroCard.isEnabled ? outroCard.duration : 0,
+            voiceovers: voiceovers, music: music)
+        if plan.edits == edits { plan.actual = actualTotal; plan.blocked = nil }
+        return plan
+    }
+
+    private func changeSceneDefault(_ seconds: Double, plan: MovieSceneDefaultPlan) {
+        guard plan.changed, plan.blocked == nil else { return }
+        projectSceneSeconds = seconds
+        guard scenes != plan.edits else { return }
+        exitOutputPreview()
+        scenes = plan.edits
+        budgetTarget = nil
+        total = TrailerSceneEditor.outputBodyDuration(plan.edits, outroLength: outroCard.isEnabled ? outroCard.duration : 0)
+        budgetNotice = nil
+    }
+
+    @ViewBuilder
+    private var selectedSceneTime: some View {
+        if let selectedSceneID, explicitlySelectedSceneID == selectedSceneID, let edits = scenes, let i = edits.firstIndex(where: { $0.id == selectedSceneID }), !edits[i].excluded {
+            MovieSelectedSceneTime(scene: edits[i], ordinal: i + 1, pausePreview: {
+                timelineBridge.pauseHandler?(); pauseRequest += 1
+            }, setDuration: changeClipTime).id(edits[i].id)
+        }
+    }
+
+    private var movieAuxiliaryTools: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Menu("재생 옵션", systemImage: "play.circle") {
+                Toggle("재생하면서 다음 클립 자동 선택", isOn: $timelineBridge.followsPlayingScene)
+                Toggle("마지막 클립 뒤 처음부터 재생", isOn: $timelineBridge.repeatsMovie)
+            }
+            if sources.contains(where: { !$0.isImage || $0.livePhotoID != nil }) {
+                MovieBatchControls(sources: $sources, scenes: $scenes, nextID: $nextSceneID, clipLength: clipLength) {
+                    if music?.policy == .fitMusic { music?.policy = .single; music?.fitCount = 1 }
+                    exitOutputPreview()
+                    syncTotalToIncludedScenes()
+                }
+            }
+            if sources.contains(where: { $0.photoGroup != nil }) {
+                Menu("비슷한 사진 묶기", systemImage: "rectangle.stack") {
+                    ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { number in
+                        Button(number == 1 ? "모두 표시" : String(number) + "장마다 대표 1장") {
+                            materializeSceneEditsIfNeeded()
+                            guard var edits = scenes else { return }
+                            MoviePreset.applyGroups(interval: number, sources: sources, scenes: &edits)
+                            exitOutputPreview()
+                            scenes = edits
+                            syncTotalToIncludedScenes()
+                        }
+                    }
+                }.font(.caption).tint(MoviePalette.teal)
+            }
+        }
+    }
+
+    private func proposedMovieTime(_ seconds: Double, strategy: MovieTimeStrategy) -> MovieTimeProposal {
+        let edits = scenes ?? TrailerPreparedPlan.seedEdits(mode: mode, sources: sources, total: total, clipLength: clipLength, music: music)
+        return MovieDurationEditor.proposal(scenes: edits, sources: sources, current: actualTotal, target: seconds, strategy: strategy,
+                                           intro: introCard.isEnabled ? introCard.duration : 0,
+                                           outro: outroCard.isEnabled ? outroCard.duration : 0,
+                                           voiceEnd: voiceovers.compactMap(\.requiredOutputEnd).max() ?? 0, music: music,
+                                           voiceRanges: voiceovers.compactMap(\.hardOutputRange))
+    }
+
+    private func changeMovieTime(_ plan: MovieTimeProposal) {
+        guard plan.changed, plan.blocked == nil else { return }
+        exitOutputPreview()
+        scenes = plan.edits
+        introCard = timeCard(introCard, seconds: plan.introSeconds)
+        outroCard = timeCard(outroCard, seconds: plan.outroSeconds)
+        if let limit = plan.durationLimit {
+            for i in voiceovers.indices { voiceovers[i].movieOutputLimit = limit }
+        }
+        nextSceneID = max(nextSceneID, (plan.edits.map(\.id).max() ?? 0) + 1)
+        budgetTarget = nil
+        syncTotalToIncludedScenes()
+        budgetNotice = plan.limitation
+    }
+
+    private func changeClipTime(_ id: Int, seconds: Double) {
+        guard selectedSceneID == id, var edits = scenes, let i = edits.firstIndex(where: { $0.id == id }), !edits[i].excluded,
+              let source = sources.first(where: { $0.id == edits[i].sourceID }) else { return }
+        let previousLength = edits[i].length
+        MovieDurationEditor.resize(&edits[i], source: source, output: seconds)
+        let actual = MovieDurationEditor.length(edits[i])
+        guard abs(previousLength - edits[i].length) > 0.00001 else {
+            budgetNotice = abs(actual - seconds) > 1.0 / 30 ? "원본에서 가능한 길이는 " + MovieDurationEditor.displayTime(actual) + "입니다." : nil
+            return
+        }
+        exitOutputPreview()
+        edits[i].manual.insert(.timing)
+        scenes = edits
+        budgetTarget = nil
+        syncTotalToIncludedScenes()
+        budgetNotice = abs(actual - seconds) > 1.0 / 30 ? "원본에서 가능한 클립 시간은 " + MovieDurationControls.seconds(actual) + "입니다." : nil
+    }
+
     #if targetEnvironment(macCatalyst)
     private func phoneLayout(size: CGSize) -> some View {
         // 모든 탭이 바깥 세로 스크롤 하나를 쓴다. 미리보기·타임라인·탭은 위에서 함께 스크롤되고,
@@ -2872,6 +3055,7 @@ private struct VideoTrailerSettings: View {
         // 미리보기 플레이어는 항상 만들어져 있어야 하므로 지연 컨테이너 밖(일반 VStack)에 둔다.
         ScrollView {
             VStack(alignment: .leading, spacing: phoneSectionGap) {
+                mainTimingControls
                 previewAndTabStrip(bodyHeight: size.height)
                 if activeTab == .clips {
                     phoneClipsContent
@@ -2885,122 +3069,121 @@ private struct VideoTrailerSettings: View {
     }
     #else
     private func phoneLayout(size: CGSize) -> some View {
-        // 미리보기·재생 줄·주 타임라인 하나·편집 단추·도구 탭은 위에 두고, 선택한 도구의 상세만 아래에서 스크롤한다.
-        // 같은 도구 탭을 다시 누르면 상세가 닫히고 그 높이만큼 미리보기가 커진다(고정 막대가 조절을 가리지 않는다).
-        let editing = scenes != nil && !timelineSegments.isEmpty
-        let available = max(0, size.height - phoneFixedHeight(editing: editing))
-        // 고른 화면비가 있으면 폭에 맞춘 영상 높이 이상은 비워 두지 않고 상세 패널에 돌려준다(세로 영상은 높이를 그대로 쓴다).
-        let fitHeight = aspectRatio.map { size.width * $0.renderSize.height / $0.renderSize.width } ?? .infinity
-        // 상세를 열어도 영상은 화면 높이의 약 36%(화면비 높이·상세 최소 높이 안)를 기본으로 지키고 나머지를 상세 도구가 쓴다.
-        // 영상 비율은 그대로이고, 상세를 닫으면 큰 미리보기로 돌아온다.
-        let openPreviewHeight = max(72, min(fitHeight, size.height * 0.36, available - phoneDetailMinimum))
-        let autoPreviewHeight = isPhoneToolOpen
-            ? min(openPreviewHeight, max(72, available - phoneDetailMinimum))
-            : max(120, min(available, fitHeight))
-        // 손잡이로 직접 고른 높이는 열림/닫힘 자동 높이보다 우선한다. 상세가 열려 있으면 상세가 쓸 최소 높이만 남긴다.
-        let manualMaximum = max(72, isPhoneToolOpen ? available - phoneManualDetailMinimum : available)
-        let manualBounds = (minimum: CGFloat(72), preferred: autoPreviewHeight, maximum: manualMaximum)
-        let previewHeight = self.previewHeight.map { min(manualBounds.maximum, max(manualBounds.minimum, $0)) } ?? autoPreviewHeight
-        // 상세를 닫으면 영상은 화면비 높이까지만 키운다. 타임라인은 가느다란 한 줄 그대로 두고 남는 자리는 비워 둔다.
-        let spare: CGFloat = 0
-        // 완성 영상 플레이어가 보이면 재생·시간·전체 화면은 플레이어 안의 조작부 하나가 맡는다(같은 재생기라 아래 줄은 중복).
-        let showsOutputPlayer = previewingOutput && isOutputCurrent && outputURL != nil && renderStillContext == nil
-        return VStack(alignment: .leading, spacing: 0) {
-            previewSection(showsOutput: previewingOutput && isOutputCurrent, showsPlayOverlay: false)
-                .frame(height: previewHeight)
-                .frame(maxWidth: .infinity)
-            previewGrip(current: previewHeight, bounds: manualBounds)
-            if !timelineSegments.isEmpty {
-                phoneTransportRow(showsEditTools: editing, showsPlayback: !showsOutputPlayer)
-                phoneTimeline(extraLaneHeight: spare)
-            }
-            phoneToolTabs
-            if isPhoneToolOpen {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: phoneSectionGap) {
-                        // 클립 탭은 목록이 선택을 보여 주므로 머리글을 반복하지 않는다.
-                        // 효과 탭은 도구 메뉴와 같은 줄에 선택 맥락을 직접 그린다.
-                        if scenes != nil, activeTab == .caption {
-                            macSelectionHeader(projectScope: false, showsPlayhead: false)
-                        }
-                        if activeTab == .clips {
-                            phoneClipsContent
-                        } else {
-                            phoneTabContent
-                        }
-                    }
-                    .padding(.top, phoneSectionGap)
-                    .frame(width: size.width, alignment: .leading)
+        ScrollView {
+            VStack(alignment: .leading, spacing: phoneSectionGap) {
+                touchPreview(width: size.width, height: size.height)
+                draftSummary
+                timingControls(.movie)
+                Divider().padding(.vertical, 4)
+                timingControls(.scenes)
+                if !timelineSegments.isEmpty {
+                    sceneBrowser(width: size.width)
+                    selectedSceneTime
                 }
-                .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                phoneToolTabs
+                if isPhoneToolOpen {
+                    if activeTab == .clips {
+                        if scenes != nil, !isSelectingScenes { sceneAdjustmentDisclosure }
+                        phoneClipsContent
+                    } else {
+                        phoneTabContent
+                    }
+                }
+                if showsCreateBar { createBar }
             }
+            .frame(width: size.width, alignment: .leading)
+            .padding(.bottom, 12)
         }
-        .frame(width: size.width, height: size.height, alignment: .top)
-        .clipped()
+        .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+        .accessibilityIdentifier("movieDraftScroll")
     }
 
-    /// 도구 상세 패널이 열려 있을 때 최소로 남기는 높이. 미리보기는 고정 줄과 이 높이를 뺀 나머지를 쓴다.
-    private var phoneDetailMinimum: CGFloat { 200 }
+    private func sceneBrowser(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("장면 보기", selection: $showsWideSceneList) {
+                Label("타임라인", systemImage: "timeline.selection").tag(false)
+                Label("장면 목록", systemImage: "list.bullet").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal, 8).accessibilityIdentifier("movieSceneBrowser")
+            if showsWideSceneList {
+                Picker("목록 보기", selection: $clipListModeRaw) {
+                    ForEach(TrailerClipListMode.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.menu)
+                phoneClipList(embedded: false).frame(height: min(290, width * 0.65))
+            } else if timelineSegments.count > 8 {
+                let canvas = max(width, CGFloat(min(timelineSegments.count, 300)) * 74)
+                ScrollView(.horizontal) {
+                    phoneTimeline().frame(width: canvas)
+                }.scrollIndicators(.visible)
+            } else { phoneTimeline() }
+        }
+    }
 
-    /// 손잡이로 직접 키울 때 상세 패널에 남기는 최소 높이(자동 높이보다 작게 허용해 중간 높이를 고를 수 있다).
-    private var phoneManualDetailMinimum: CGFloat { 120 }
+    /// 클립을 바꾸거나 도구를 펼쳐도 위쪽 미리보기 크기를 바꾸지 않는다.
+    private func touchPreview(width: CGFloat, height: CGFloat) -> some View {
+        let preferred = min(width * 0.64, max(155, height * 0.42))
+        let bounds = (minimum: CGFloat(100), preferred: preferred, maximum: max(preferred, height * 0.8))
+        let pictureHeight = min(bounds.maximum, max(bounds.minimum, previewHeight ?? preferred))
+        return VStack(spacing: 0) {
+            previewSection(showsOutput: previewingOutput && isOutputCurrent, showsPlayOverlay: true)
+                .frame(height: pictureHeight)
+                .overlay(alignment: .bottomTrailing) {
+                    if !(previewingOutput && isOutputCurrent) {
+                        Button { setFullscreen(true) } label: { SharedPlayerCircleLabel(systemImage: "arrow.up.left.and.arrow.down.right") }
+                            .accessibilityLabel("전체 화면").padding(8)
+                    }
+                }
+            previewGrip(current: pictureHeight, bounds: bounds)
 
-    /// 미리보기 아래 고정 줄들의 높이: 재생 줄(편집 단추 포함) + 타임라인 + 도구 탭.
-    private func phoneFixedHeight(editing: Bool) -> CGFloat {
-        let transport: CGFloat = 40
-        let timeline: CGFloat = editing ? TrailerSceneEditLane.filmstripTotalHeight + 8 : 48
-        return transport + timeline + 40 + 20
+        }
+    }
+
+    private var draftSummary: some View {
+        let saved = isSaved && isOutputCurrent
+        return Group {
+            if saved, let savedFilename {
+                HStack {
+                    Text("폰하드 › \(savedFilename)").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle)
+                    Spacer()
+                    Button("폰하드에서 보기", action: chrome.onOpenSavedLocation)
+                        .font(.caption.weight(.semibold)).frame(minHeight: 44)
+                    if !previewingOutput {
+                        Button("완성 영상 보기") { previewingOutput = true }
+                            .font(.caption.weight(.semibold)).frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+
+    }
+
+    private var sceneAdjustmentDisclosure: some View {
+        DisclosureGroup(isExpanded: $showsSceneAdjustment) {
+            sceneAdjustmentTools.padding(.top, 8)
+        } label: {
+            Label("장면 정밀 조정", systemImage: "slider.horizontal.3")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 40)
+        }
+        .tint(PorcelainMetrics.accent)
+    }
+
+    private var sceneAdjustmentTools: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            macSelectionHeader(projectScope: false, showsPlayhead: false)
+            inspectorPane
+            if let id = selectedSceneID, let scene = scenes?.first(where: { $0.id == id }),
+               sources.first(where: { $0.id == scene.sourceID })?.isImage == false {
+                TrailerClipInspectorView(sources: sources, scenes: $scenes, selectedID: $selectedSceneID,
+                                         section: .audio)
+            }
+        }
     }
 
     /// 재생·시간 | (직접 편집 중) 앞/뒤 이동·나누기·잠금·제외 | 되돌리기·다시 실행·전체 화면 한 줄. 영상 위에는 재생 단추를 겹쳐 두지 않는다.
     /// 단추 칸은 줄 폭에 맞춰 26~30pt로 줄고(375pt 폭에서도 겹치지 않는다) 높이 40pt와 모든 단추·순서는 그대로다.
     /// 현재/전체 시간은 줄이거나 자르지 않고 온전한 폭을 먼저 가져가며, 남는 폭을 단추 칸이 나눠 쓴다.
     /// `showsPlayback`이 false(완성 영상 플레이어가 보일 때)면 재생·시간·전체 화면은 플레이어 안 조작부만 쓴다.
-    private func phoneTransportRow(showsEditTools: Bool, showsPlayback: Bool) -> some View {
-        HStack(spacing: 0) {
-            if showsPlayback {
-                Button { timelineBridge.togglePlayback() } label: {
-                    Image(systemName: timelineBridge.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .sceneToolCell(compact: true, size: sceneToolSize).contentShape(Rectangle())
-                }
-                .disabled(!timelineBridge.hasPlayer)
-                .opacity(timelineBridge.hasPlayer ? 1 : 0.5)
-                .accessibilityLabel(timelineBridge.isPlaying ? "일시 정지" : "재생")
-                Text("\(videoTrailerTime(timelineBridge.currentSeconds)) / \(videoTrailerTime(timelineBridge.durationSeconds))")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false).layoutPriority(1)
-                    .padding(.horizontal, 3)
-            }
-            Spacer(minLength: 0)
-            if showsEditTools { sceneEditButtons(compact: true) }
-            Button(action: chrome.onUndo) {
-                Image(systemName: "arrow.uturn.backward").font(.system(size: 16, weight: .semibold))
-                    .sceneToolCell(compact: true, size: sceneToolSize).contentShape(Rectangle())
-            }
-            .disabled(!chrome.canUndo).opacity(chrome.canUndo ? 1 : 0.4)
-            .accessibilityLabel("되돌리기")
-            Button(action: chrome.onRedo) {
-                Image(systemName: "arrow.uturn.forward").font(.system(size: 16, weight: .semibold))
-                    .sceneToolCell(compact: true, size: sceneToolSize).contentShape(Rectangle())
-            }
-            .disabled(!chrome.canRedo).opacity(chrome.canRedo ? 1 : 0.4)
-            .accessibilityLabel("다시 실행")
-            if showsPlayback {
-                Button { setFullscreen(true) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 14, weight: .semibold))
-                        .sceneToolCell(compact: true, size: sceneToolSize).contentShape(Rectangle())
-                }
-                .disabled(isBusy)
-                .opacity(isBusy ? 0.5 : 1)
-                .accessibilityLabel("전체 화면")
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .frame(height: 40)
-    }
-
     /// 직접 조작하는 주 타임라인 하나: 눈금자(끌면 재생 위치), 필름 장면 블록(누르면 선택, 선택한 블록 양끝을 끌면 다듬기).
     @ViewBuilder
     private func phoneTimeline(extraLaneHeight: CGFloat = 0) -> some View {
@@ -3022,7 +3205,6 @@ private struct VideoTrailerSettings: View {
             ForEach(VideoTrailerTab.allCases) { tab in
                 let selected = tab == activeTab
                 Button {
-                    previewHeight = nil
                     if selected {
                         isPhoneToolOpen.toggle()
                     } else {
@@ -3031,7 +3213,7 @@ private struct VideoTrailerSettings: View {
                     }
                 } label: {
                     VStack(spacing: 2) {
-                        Text(tab == .caption ? "자막·구간" : tab.rawValue)
+                        Text(tab == .clips ? "도구" : (tab == .caption ? "자막·구간" : tab.rawValue))
                             .font(.footnote.weight(selected ? .semibold : .regular))
                         Capsule()
                             .fill(selected && isPhoneToolOpen ? PorcelainMetrics.accent : Color.clear)
@@ -3073,10 +3255,11 @@ private struct VideoTrailerSettings: View {
                 }
                 #endif
             }
+            if scenes != nil { HStack { sceneEditButtons(compact: false) } }
             clipSettingsGroup(showsInspector: false, compact: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        phoneClipList(embedded: true)
+
     }
 
     @ViewBuilder
@@ -3089,6 +3272,7 @@ private struct VideoTrailerSettings: View {
             VStack(alignment: .leading, spacing: ui(12)) {
                 // 구간(시작·길이) 편집은 폰에서도 이 탭 맨 위에서 한다.
                 if scenes != nil { inspectorPane }
+                MovieTextMarkControl(mark: $textMark)
                 captionCardA
                 #if targetEnvironment(macCatalyst)
                 captionCardB
@@ -3246,7 +3430,10 @@ private struct VideoTrailerSettings: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("선택한 클립 \(index + 1)").font(.subheadline.weight(.semibold))
-                    if scene.timingProtected { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
+                    if let source = sources.first(where: { $0.id == scene.sourceID }) {
+                        Text(source.name).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                     if scene.excluded { Text("제외됨").font(.caption.weight(.semibold)).foregroundStyle(.orange) }
                 }
                 Text("\(videoTrailerTime(scene.length / rate)) 출력" + (rate != 1 ? " · 속도 \(String(format: "%g", rate))배" : "")
@@ -3291,6 +3478,7 @@ private struct VideoTrailerSettings: View {
         case .caption:
             VStack(alignment: .leading, spacing: ui(12)) {
                 if scenes != nil { inspectorPane }
+                MovieTextMarkControl(mark: $textMark)
                 captionCardA
                 captionCardB
                 captionCardC
@@ -3308,6 +3496,7 @@ private struct VideoTrailerSettings: View {
 
     private var macClipsPane: some View {
         VStack(alignment: .leading, spacing: ui(8)) {
+            mainTimingControls
             Text("클립 \(scenes?.count ?? sources.count)")
                 .font(.subheadline.weight(.semibold))
             if scenes != nil {
@@ -3349,8 +3538,6 @@ private struct VideoTrailerSettings: View {
     private var macClipActions: some View {
         if let editScenes = scenes {
             let ids = effectiveSceneIDs
-            let photos = effectivePhotoSources
-            let allImportant = !photos.isEmpty && photos.allSatisfy(\.isImportant)
             let currentIndex = TrailerSceneEditor.index(of: selectedSceneID, in: editScenes)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -3365,19 +3552,6 @@ private struct VideoTrailerSettings: View {
                         Button("해제") { selectedSceneIDs.removeAll() }
                             .font(.subheadline.weight(.medium))
                     }
-                    Button {
-                        toggleImportantPhotos()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(interfaceSystemName: allImportant ? "star.fill" : "star", pointSize: 15, tintable: true)
-                            Text("중요")
-                        }
-                        .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(allImportant ? Color.yellow : PorcelainMetrics.accent)
-                    .disabled(photos.isEmpty)
-                    .opacity(photos.isEmpty ? 0.4 : 1)
                 }
                 automationControls(ids: ids, scenes: editScenes)
             }
@@ -3442,11 +3616,7 @@ private struct VideoTrailerSettings: View {
             showsFilmstrip: showsFilmstrip, extraLaneHeight: extraLaneHeight,
             onSelect: { focusClip($0) },
             onTrim: { id, edge, delta in trimScene(id, edge: edge, by: delta) },
-            onMove: { id, step in moveSceneStep(id, step) },
-            onToggleProtection: { id in
-                let locked = editScenes.first { $0.id == id }?.timingProtected ?? false
-                setProtection(!locked, ids: [id])
-            })
+            onMove: { id, step in moveSceneStep(id, step) })
     }
 
     /// 편집 단추 한 칸의 크기. Mac은 기존 32×28 그대로이고, 터치는 44pt다.
@@ -3522,16 +3692,6 @@ private struct VideoTrailerSettings: View {
         .accessibilityLabel("재생 위치에서 선택한 클립 나누기")
         .accessibilityHint(canSplit ? "재생 위치에서 클립을 둘로 나눕니다" : splitDisabledHint)
         .help(canSplit ? "재생 위치에서 선택한 클립을 둘로 나눕니다" : splitDisabledHint)
-        Button { if let selected { setProtection(!selected.timingProtected, ids: [selected.id]) } } label: {
-            Image(systemName: selected?.timingProtected == true ? "lock.fill" : "lock.open")
-                .font(.system(size: 13, weight: .semibold))
-                .sceneToolCell(compact: compact, size: sceneToolSize).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(selected == nil || isBusy)
-        .opacity(selected == nil || isBusy ? 0.5 : 1)
-        .accessibilityLabel(selected?.timingProtected == true ? "선택한 클립 보호 해제" : "선택한 클립 보호")
-        .help(selected?.timingProtected == true ? "보호를 풀면 자동 추천이 이 클립을 바꿀 수 있어요" : "보호하면 자동 추천·박자·길이 맞춤이 이 클립을 바꾸지 않아요")
         Button { if let selected { toggleIncluded(selected.id) } } label: {
             Image(systemName: selected?.excluded == true ? "eye.slash" : "eye")
                 .font(.system(size: 13, weight: .semibold))
@@ -3548,10 +3708,14 @@ private struct VideoTrailerSettings: View {
     private func focusClip(_ id: Int) {
         exitOutputPreview()
         if id == selectedSceneID {
+            explicitlySelectedSceneID = id
+            timelineBridge.pauseHandler?()
             seekPreview(toScene: id)
             return
         }
         chrome.guarded {
+            explicitlySelectedSceneID = id
+            timelineBridge.pauseHandler?()
             selectedSceneID = id
             restoreCaptionDraftFromSelectedScene()
             seekPreview(toScene: id)
@@ -3567,63 +3731,82 @@ private struct VideoTrailerSettings: View {
     }
 
     #if !targetEnvironment(macCatalyst)
-    /// iPad·가로 iPhone: 위쪽은 왼쪽 미리보기와 오른쪽 선택한 클립 속성(따로 스크롤), 아래는 전체 폭 타임라인·편집 줄
-    /// (재생, 이동·나누기·잠금·제외, 필름스트립, 다듬기 줄). 아래 도구가 자기 높이를 먼저 가져가므로 낮은 가로 화면에서는 미리보기만 줄어든다.
+    /// 실제 편집 폭에 맞춰 미리보기와 장면 목록을 왼쪽에, 선택 장면의 속성을 오른쪽에 둔다.
     private func standardWideLayout(size: CGSize) -> some View {
         let gap: CGFloat = 12
-        let leftWidth = max(0, (size.width - gap) * 0.58)
-        let rightWidth = max(0, size.width - gap - leftWidth)
-        // 낮은 가로 화면에서는 필름스트립을 얇게 해 편집 줄과 선택 문맥이 푸터 위에 남게 한다.
-        let timelineRatio: CGFloat = size.height < 320 ? 0.5 : 1
-        return VStack(spacing: ui(8)) {
-            HStack(alignment: .top, spacing: gap) {
-                previewSection(showsOutput: previewingOutput && isOutputCurrent)
-                    .frame(width: leftWidth)
-                    .frame(maxHeight: .infinity)
-
-                VStack(alignment: .leading, spacing: ui(8)) {
-                    if scenes != nil { macSelectionHeader(projectScope: false) }
-                    Picker("편집 탭", selection: $activeTab) {
-                        ForEach(VideoTrailerTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: ui(12)) {
+        let rightWidth = min(480, max(300, size.width * 0.43))
+        let leftWidth = max(0, size.width - rightWidth - gap)
+        return HStack(alignment: .top, spacing: gap) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    touchPreview(width: leftWidth, height: size.height)
+                    draftSummary
+                    timingControls(.scenes)
+                    sceneBrowser(width: leftWidth)
+                }
+                .frame(width: leftWidth, alignment: .leading)
+            }
+            .frame(width: leftWidth)
+            VStack(alignment: .leading, spacing: 10) {
+                timingControls(.movie)
+                Picker("편집 탭", selection: $activeTab) {
+                    ForEach(VideoTrailerTab.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if activeTab == .clips {
+                            selectedSceneTime
+                            if explicitlySelectedSceneID == selectedSceneID, explicitlySelectedSceneID != nil, !isSelectingScenes {
+                                sceneAdjustmentDisclosure
+                            }
+                            clipSettingsGroup(showsInspector: false, compact: true)
+                        } else {
+                            macSelectionHeader(projectScope: false)
                             wideInspectorContent
                         }
-                        .frame(width: rightWidth, alignment: .leading)
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: rightWidth, alignment: .top)
-                .frame(maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxHeight: .infinity)
-            if !timelineSegments.isEmpty {
-                compactTimeline(sizeRatio: timelineRatio, editTools: scenes != nil, inlineTools: true)
-                    .clipShape(RoundedRectangle(cornerRadius: ui(12), style: .continuous))
-            }
+            .frame(width: rightWidth)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .clipped()
     }
     #endif
 
     /// 사진·영상·타이틀 카드로 된 초안의 재생 입력.
     private var draftPreviewInput: TrailerDraftPreviewInput? {
-        let segments = timelineSegments
+        makeDraftPreview(edits: scenes, planned: proposal)
+    }
+
+    private func timeCard(_ card: TrailerTitleCard, seconds: Double?) -> TrailerTitleCard {
+        guard let seconds else { return card }
+        var updated = card
+        updated.isEnabled = seconds > 0
+        if seconds > 0 { updated.duration = seconds }
+        return updated
+    }
+
+    private func makeDraftPreview(edits: [TrailerEditScene]?, planned: [VideoTrailerScene], timing: MovieTimeProposal? = nil) -> TrailerDraftPreviewInput? {
+        let introCard = timeCard(self.introCard, seconds: timing?.introSeconds)
+        let outroCard = timeCard(self.outroCard, seconds: timing?.outroSeconds)
+        let voices = voiceovers.map { original in
+            var take = original
+            if let limit = timing?.durationLimit { take.movieOutputLimit = limit }
+            return take
+        }.filter { !$0.outsideMovie }
+        let segments = makeTimeline(edits: edits, planned: planned, proposedIntro: introCard, proposedOutro: outroCard)
         guard !segments.isEmpty else { return nil }
         let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var captions: [String: TrailerCaption] = [:]
         for segment in segments where segment.kind == .clip {
             guard let id = segment.sourceID, byID[id] != nil else { return nil }
             let caption: TrailerCaption?
-            if let sceneID = segment.sceneID, let edit = scenes?.first(where: { $0.id == sceneID }) {
+            if let sceneID = segment.sceneID, let edit = edits?.first(where: { $0.id == sceneID }) {
                 caption = (captionDraft.sceneID == sceneID) ? captionDraft.caption : edit.caption
             } else {
-                caption = proposal.first(where: { $0.sourceID == id })?.caption
+                caption = planned.first(where: { $0.sourceID == id })?.caption
             }
             if let caption, !caption.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 captions[segment.id] = caption
@@ -3649,25 +3832,28 @@ private struct VideoTrailerSettings: View {
             projectID: chrome.projectID,
             segments: segments, sources: sources, captions: captions,
             introCard: introCard, outroCard: outroCard,
-            introBackground: background(introCard, isIntro: true, fallback: firstIncludedSource),
-            outroBackground: background(outroCard, isIntro: false, fallback: lastIncludedSource),
+            introBackground: background(introCard, isIntro: true, fallback: planned.first.flatMap { byID[$0.sourceID] }),
+            outroBackground: background(outroCard, isIntro: false, fallback: planned.last.flatMap { byID[$0.sourceID] }),
             bodyTypography: bodyCardTypography,
             selectedSceneID: selectedSceneID,
             music: music,
-            voices: voiceovers.compactMap { take in chrome.voiceURL(take.stableID).map { TrailerComposerVoice(take: take, url: $0) } },
-            missingVoiceCount: voiceovers.filter { chrome.voiceURL($0.stableID) == nil }.count
+            voices: voices.compactMap { take in chrome.voiceURL(take.stableID).map { TrailerComposerVoice(take: take, url: $0) } },
+            missingVoiceCount: voices.filter { chrome.voiceURL($0.stableID) == nil }.count, textMark: textMark?.rendered
         )
     }
 
     /// 시작 화면 + 본편 클립 + 마지막 화면을 길이 비례로 잇는 타임라인 구간.
-    private var timelineSegments: [TrailerTimelineSegment] {
+    private var timelineSegments: [TrailerTimelineSegment] { makeTimeline(edits: scenes, planned: proposal) }
+
+    private func makeTimeline(edits: [TrailerEditScene]?, planned: [VideoTrailerScene], proposedIntro: TrailerTitleCard? = nil, proposedOutro: TrailerTitleCard? = nil) -> [TrailerTimelineSegment] {
+        let introCard = proposedIntro ?? self.introCard
+        let outroCard = proposedOutro ?? self.outroCard
         var result: [TrailerTimelineSegment] = []
         if introCard.isEnabled, introCard.duration > 0 {
             result.append(.init(id: "intro", kind: .intro, sceneID: nil, sourceID: nil, start: 0, length: introCard.duration))
         }
-        let planned = proposal
         let byID = Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if let editScenes = scenes {
+        if let editScenes = edits {
             // TrailerPreparedPlan.manual과 같은 규칙으로 제외/사라진 장면을 거르고, 길이는 계획 값을 쓴다.
             let kept = editScenes.filter { edit in
                 guard !edit.excluded, let source = byID[edit.sourceID] else { return false }
@@ -3682,7 +3868,7 @@ private struct VideoTrailerSettings: View {
                                     offsetX: plannedScene?.offsetX ?? edit.offsetX,
                                     offsetY: plannedScene?.offsetY ?? edit.offsetY,
                                     volume: plannedScene?.volume ?? edit.volume,
-                                    adjustments: plannedScene?.adjustments))
+                                    adjustments: plannedScene?.adjustments, followsMovieTime: edit.chosenMovieTime == true))
             }
         } else {
             for scene in planned {
@@ -3735,6 +3921,7 @@ private struct VideoTrailerSettings: View {
         case .caption:
             VStack(alignment: .leading, spacing: ui(12)) {
                 if scenes != nil { inspectorPane }
+                MovieTextMarkControl(mark: $textMark)
                 captionCardA
                 captionCardB
                 captionCardC
@@ -4283,49 +4470,56 @@ private struct VideoTrailerSettings: View {
             ))
             .font(.subheadline.weight(.semibold))
             if card.isEnabled {
-                TextField("제목 (예: 우리들의 제주 여행)", text: binding.title)
-                    .textFieldStyle(.roundedBorder)
-                TextField("부제목 (예: 2026 가을)", text: binding.subtitle)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack(spacing: 8) {
-                    Button {
-                        let today = CaptionDateFormatter.single()
-                        var next = binding.wrappedValue
-                        if next.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            next.subtitle = today
-                        } else {
-                            next.subtitle += " " + today
-                        }
-                        binding.wrappedValue = next
-                    } label: {
-                        Label("오늘 날짜", systemImage: "calendar")
-                            .font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 32)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(PorcelainMetrics.accent)
-
-                    Button {
-                        let dates = sources.compactMap(\.captureDate)
-                        let rangeText = CaptionDateFormatter.range(dates: dates)
-                        var next = binding.wrappedValue
-                        if next.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            next.subtitle = rangeText
-                        } else {
-                            next.subtitle += " " + rangeText
-                        }
-                        binding.wrappedValue = next
-                    } label: {
-                        Label("촬영 기간", systemImage: "clock.arrow.circlepath")
-                            .font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 32)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(PorcelainMetrics.accent)
+                if !isIntro {
+                    MovieTravelEndingControl(card: binding, sources: proposal.compactMap { scene in
+                        sources.first { $0.id == scene.sourceID }
+                    })
                 }
+                if isIntro || card.travelEnding == nil || card.travelEnding?.isDisplayed == false {
+                    TextField("제목 (예: 우리들의 제주 여행)", text: binding.title)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("부제목 (예: 2026 가을)", text: binding.subtitle)
+                        .textFieldStyle(.roundedBorder)
 
-                TrailerTitleCardStyleControls(card: binding, bodyTypography: livePreviewTypography)
+                    HStack(spacing: 8) {
+                        Button {
+                            let today = CaptionDateFormatter.single()
+                            var next = binding.wrappedValue
+                            if next.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                next.subtitle = today
+                            } else {
+                                next.subtitle += " " + today
+                            }
+                            binding.wrappedValue = next
+                        } label: {
+                            Label("오늘 날짜", systemImage: "calendar")
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(PorcelainMetrics.accent)
+
+                        Button {
+                            let dates = sources.compactMap(\.captureDate)
+                            let rangeText = CaptionDateFormatter.range(dates: dates)
+                            var next = binding.wrappedValue
+                            if next.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                next.subtitle = rangeText
+                            } else {
+                                next.subtitle += " " + rangeText
+                            }
+                            binding.wrappedValue = next
+                        } label: {
+                            Label("촬영 기간", systemImage: "clock.arrow.circlepath")
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(PorcelainMetrics.accent)
+                    }
+
+                    TrailerTitleCardStyleControls(card: binding, bodyTypography: livePreviewTypography)
+                }
 
                 HStack {
                     Text("표시 시간").font(.footnote.weight(.semibold))
@@ -4645,36 +4839,6 @@ private struct VideoTrailerSettings: View {
         return []
     }
 
-    /// 대상 장면이 참조하는 사진 소스들.
-    private var effectivePhotoSources: [VideoTrailerSource] {
-        let ids = effectiveSceneIDs
-        let sourceIDs = Set((scenes ?? []).filter { ids.contains($0.id) }.map(\.sourceID))
-        return sources.filter { $0.isImage && sourceIDs.contains($0.id) }
-    }
-
-    private func toggleImportantPhotos() {
-        let photos = effectivePhotoSources
-        guard !photos.isEmpty else { return }
-        let makeImportant = !photos.allSatisfy(\.isImportant)
-        let ids = effectiveSceneIDs
-        chrome.guarded {
-            guard var nextScenes = scenes else { return }
-            var nextSources = sources
-            let previousTotal = total
-            TrailerSceneEditor.setPhotosImportant(
-                ids: ids, important: makeImportant,
-                scenes: &nextScenes, sources: &nextSources, clipLength: clipLength)
-            // 총길이는 그대로 두고 기존 비례 재분배로 맞춘다.
-            if previousTotal > 0 {
-                TrailerSceneEditor.redistributeOutputBody(scenes: &nextScenes, sources: nextSources, bodyTarget: previousTotal,
-                                                         outroLength: outroCard.isEnabled ? outroCard.duration : 0)
-            }
-            sources = nextSources
-            scenes = nextScenes
-            total = TrailerSceneEditor.outputBodyDuration(nextScenes, outroLength: outroCard.isEnabled ? outroCard.duration : 0)
-        }
-    }
-
     private func outlinedAction(_ title: String, tint: Color = PorcelainMetrics.accent,
                                 enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -4695,8 +4859,6 @@ private struct VideoTrailerSettings: View {
     private func clipSettingsGroup(showsInspector: Bool = true, compact: Bool = false) -> some View {
         if let editScenes = scenes {
             let ids = effectiveSceneIDs
-            let photos = effectivePhotoSources
-            let allImportant = !photos.isEmpty && photos.allSatisfy(\.isImportant)
             let currentIndex = TrailerSceneEditor.index(of: selectedSceneID, in: editScenes)
             VStack(alignment: .leading, spacing: 8) {
                 if compact {
@@ -4717,12 +4879,6 @@ private struct VideoTrailerSettings: View {
                                     Button("\(count)개") { gridColumnsBinding.wrappedValue = count }
                                 }
                             }
-                            Button {
-                                toggleImportantPhotos()
-                            } label: {
-                                Label("중요", systemImage: allImportant ? "star.fill" : "star")
-                            }
-                            .disabled(photos.isEmpty)
                             if isSelectingScenes {
                                 Button("전체선택") { selectedSceneIDs = Set(editScenes.map(\.id)) }
                                 Button("해제") { selectedSceneIDs.removeAll() }
@@ -4764,20 +4920,6 @@ private struct VideoTrailerSettings: View {
                          : "\((currentIndex ?? -1) + 1)/\(editScenes.count)")
                         .font(.subheadline.weight(.semibold)).monospacedDigit()
                     Spacer(minLength: 4)
-                    Button {
-                        toggleImportantPhotos()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(interfaceSystemName: allImportant ? "star.fill" : "star", pointSize: 15, tintable: true)
-                            Text("중요")
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(allImportant ? Color.yellow : PorcelainMetrics.accent)
-                    .disabled(photos.isEmpty)
-                    .opacity(photos.isEmpty ? 0.4 : 1)
                     if isSelectingScenes {
                         Button("전체선택") { selectedSceneIDs = Set(editScenes.map(\.id)) }
                             .font(.subheadline.weight(.medium)).frame(minHeight: 44)
@@ -4851,14 +4993,15 @@ private struct VideoTrailerSettings: View {
     }
 
     private var inspectorPane: some View {
-        TrailerClipInspectorView(
-            sources: sources,
-            scenes: $scenes,
-            selectedID: $selectedSceneID,
-            aspectRatio: aspectRatio,
-            section: .timing,
-            baselines: $timingBaselines
-        )
+        VStack(alignment: .leading) {
+            if let selectedSceneID, let scene = scenes?.first(where: { $0.id == selectedSceneID }),
+               let source = sources.first(where: { $0.id == scene.sourceID }), let id = source.livePhotoID {
+                TrailerLivePhotoControl(assetID: id, source: source, sources: $sources, scenes: $scenes)
+                    .id(scene.id)
+            }
+            TrailerClipInspectorView(sources: sources, scenes: $scenes, selectedID: $selectedSceneID,
+                                     aspectRatio: aspectRatio, section: .timing, baselines: $timingBaselines)
+        }
     }
 
     private var activePreviewContext: (source: VideoTrailerSource?, duration: Double, framing: VideoTrailerImageClip.Framing?,
@@ -4933,7 +5076,7 @@ private struct VideoTrailerSettings: View {
             draftPreview: showsOutput && isOutputCurrent ? nil : draftPreviewInput,
             hugsPicture: hugsPicture
         )
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: .bottomLeading) {
             #if targetEnvironment(macCatalyst)
             if isPreviewFullscreen, showsPlayOverlay && activeOutputURL == nil {
                 TrailerPreviewPlayPauseButton(bridge: timelineBridge)
@@ -5249,13 +5392,6 @@ private struct VideoTrailerSettings: View {
 
     // MARK: 선택 추천 · 잠금
 
-    private func protectionSummary(_ counts: (eligible: Int, protected: Int, excluded: Int)) -> String {
-        var parts = ["추천 가능 \(counts.eligible)"]
-        if counts.protected > 0 { parts.append("잠금 \(counts.protected)") }
-        if counts.excluded > 0 { parts.append("제외 \(counts.excluded)") }
-        return parts.joined(separator: " · ")
-    }
-
     /// 미리보기·내보내기가 쓰는 계획과 같은 값으로 말하는 실제 결과 한 줄(길이 맞춤을 마친 뒤의 영상 길이, 장면 수, 음악 길이 맞춤이면 음악 길이).
     private var actualResultLine: String {
         var text = "실제 영상 \(videoTrailerTime(actualTotal)) · 장면 \(proposal.count)개"
@@ -5292,34 +5428,13 @@ private struct VideoTrailerSettings: View {
             fitSelectedScenesToBudget(ids)
             syncTotalToIncludedScenes()
             if changed > 0 { appliedOrder = nil }
-            let lockedTail = counts.protected > 0 ? " 직접 고정한 \(counts.protected)개는 그대로 두었어요." : ""
             if changed > 0 {
-                automationNotice = "추천을 \(changed)개 클립에 적용하고 길이를 맞췄어요. \(actualResultLine). 순서와 자막·소리·프레이밍은 그대로예요.\(lockedTail)"
+                automationNotice = "추천을 \(changed)개 클립에 적용하고 길이를 맞췄어요. \(actualResultLine). 순서와 자막·소리·프레이밍은 그대로예요."
             } else if counts.eligible > 0 {
-                automationNotice = "추천 가능한 \(counts.eligible)개는 이미 추천과 같아 값은 그대로 두고 길이 맞춤을 마무리했어요. \(actualResultLine).\(lockedTail)"
+                automationNotice = "추천 가능한 \(counts.eligible)개는 이미 추천과 같아 값은 그대로 두고 길이 맞춤을 마무리했어요. \(actualResultLine)."
             } else {
-                automationNotice = "고른 클립의 시간이 모두 고정돼 있어 값은 그대로 두고 길이·음악 맞춤을 마무리했어요. \(actualResultLine).\(lockedTail)"
+                automationNotice = "선택한 클립의 추천을 마쳤어요. \(actualResultLine)."
             }
-        }
-    }
-
-    /// 사용자가 직접 고른 클립을 잠그거나(자동 추천·박자·길이 맞춤 제외) 잠금을 푼다. 값은 바꾸지 않는다.
-    private func setProtection(_ isProtected: Bool, ids: Set<Int>) {
-        chrome.guarded {
-            guard var next = scenes else { return }
-            guard !ids.isEmpty else {
-                automationNotice = "클립을 먼저 고르세요."
-                return
-            }
-            let changed = TrailerSceneEditor.setAutomationProtected(isProtected, ids: ids, in: &next)
-            guard changed > 0 else {
-                automationNotice = isProtected ? "고른 클립은 이미 모두 잠겨 있어요." : "고른 클립은 이미 모두 잠금이 풀려 있어요."
-                return
-            }
-            scenes = next
-            automationNotice = isProtected
-                ? "클립 \(changed)개를 잠갔어요. 자동 추천·박자·길이 맞춤이 이 클립을 바꾸지 않아요."
-                : "클립 \(changed)개의 잠금을 풀었어요. 이제 ‘추천 적용’이 이 클립을 바꿀 수 있어요."
         }
     }
 
@@ -5360,7 +5475,7 @@ private struct VideoTrailerSettings: View {
             scenes = next
             nextSceneID = nextID
             // 총 길이는 그대로이고 두 조각 모두 잠긴다. 재생 상태는 건드리지 않는다.
-            automationNotice = String(format: "재생 위치에서 둘로 나눴어요 (앞 %.1f초 · 뒤 %.1f초). 두 조각 모두 잠겼어요.", local / TrailerSceneEditor.outputRate(scene), (scene.length - local) / TrailerSceneEditor.outputRate(scene))
+            automationNotice = String(format: "재생 위치에서 둘로 나눴어요 (앞 %.1f초 · 뒤 %.1f초).", local / TrailerSceneEditor.outputRate(scene), (scene.length - local) / TrailerSceneEditor.outputRate(scene))
         }
     }
 
@@ -5375,7 +5490,7 @@ private struct VideoTrailerSettings: View {
             }
             scenes = next
             syncTotalToIncludedScenes()
-            automationNotice = String(format: "클립 길이를 %.1f초로 다듬었어요. 이 클립은 잠겼어요.", window.length / TrailerSceneEditor.outputRate(scene))
+            automationNotice = String(format: "클립 길이를 %.1f초로 다듬었어요.", window.length / TrailerSceneEditor.outputRate(scene))
         }
     }
 
@@ -5390,23 +5505,13 @@ private struct VideoTrailerSettings: View {
     /// 클립 관리 옆 자동 추천 줄. 선택 상태와 잠금 개수, 마지막 결과를 항상 말로 보여 준다.
     @ViewBuilder
     private func automationControls(ids: Set<Int>, scenes editScenes: [TrailerEditScene]) -> some View {
-        let counts = TrailerSceneEditor.automationCounts(ids: ids, in: editScenes)
-        // 한 번에 하나의 잠금 동작만 보인다: 고른 클립이 모두 잠겨 있으면 ‘잠금 해제’, 아니면 ‘잠금’(섞였으면 해제는 … 메뉴).
-        let allLocked = !ids.isEmpty && counts.eligible == 0 && counts.protected > 0
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 outlinedAction(isSelectingScenes ? "완료" : "선택") { toggleSceneSelecting() }
                 outlinedAction("선택 추천", enabled: !ids.isEmpty && !legacyAnalysisPending) {
                     recommendAutomatically(allUnprotected: false)
                 }
-                .accessibilityHint("고른 클립 중 잠기지 않은 클립에만 자동 추천을 적용합니다")
-                if allLocked {
-                    outlinedAction("잠금 해제") { setProtection(false, ids: ids) }
-                        .accessibilityHint("고른 클립을 다시 자동 추천이 바꿀 수 있게 합니다")
-                } else {
-                    outlinedAction("잠금", enabled: !ids.isEmpty) { setProtection(true, ids: ids) }
-                        .accessibilityHint("고른 클립을 자동 추천과 박자·길이 맞춤에서 제외합니다")
-                }
+                .accessibilityHint("고른 클립에 자동 추천을 적용합니다")
             }
             HStack(spacing: 8) {
                 outlinedAction("삭제", tint: .red, enabled: !ids.isEmpty) { deleteScenes(ids) }
@@ -5429,13 +5534,6 @@ private struct VideoTrailerSettings: View {
                 }
                 .accessibilityLabel("복사·이동·자동 추천 더보기")
             }
-            Text(ids.isEmpty ? "클립을 고르면 추천 가능·잠금 개수가 보여요." : "선택 \(ids.count)개 · \(protectionSummary(counts))")
-                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            if !ids.isEmpty, counts.eligible == 0, counts.protected > 0 {
-                // 잠금 해제를 요구하지 않는다: 고정한 클립은 그대로 두고 길이·음악 맞춤을 끝내 실제 결과를 알려 준다.
-                Text("고른 클립의 시간이 모두 고정돼 있어요. ‘선택 추천’은 값을 바꾸지 않고 길이·음악 맞춤만 마무리해 실제 길이를 알려 줘요.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if let automationNotice {
                 Text(automationNotice).font(.caption).foregroundStyle(PorcelainMetrics.accent)
             }
@@ -5446,10 +5544,7 @@ private struct VideoTrailerSettings: View {
     @ViewBuilder
     private var recommendationMenuItems: some View {
         Button("선택한 클립에 추천 적용") { recommendAutomatically(allUnprotected: false) }
-        Button("잠기지 않은 모든 클립에 추천 적용") { recommendAutomatically(allUnprotected: true) }
-        Divider()
-        Button("선택한 클립 잠금 (자동 추천 제외)") { setProtection(true, ids: effectiveSceneIDs) }
-        Button("선택한 클립 잠금 해제") { setProtection(false, ids: effectiveSceneIDs) }
+        Button("모든 클립에 추천 적용") { recommendAutomatically(allUnprotected: true) }
     }
 
     /// 예전 ‘자동 추천으로 되돌리기’ 자리: 장면 목록을 버리지 않고 선택 범위에만 추천을 적용하는 메뉴.
@@ -5490,141 +5585,13 @@ private struct VideoTrailerSettings: View {
     }
 
     private var durationControls: some View {
-        let migratedSourcesForRecommendation: [VideoTrailerSource] = sources.map { src in
-            guard src.isImage && src.imageDurationPolicyVersion < 2 else { return src }
-            var copy = src
-            copy.imageDurationRatio = VideoTrailerPhotoQuality.migrateV1ToV2Ratio(src.imageDurationRatio)
-            copy.imageDurationPolicyVersion = 2
-            return copy
-        }
-        let recommendedClip = VideoTrailerModel.recommendedLength(migratedSourcesForRecommendation)
-        let recommendedTotal = VideoTrailerBatchPlan.recommendedTotal(sources: migratedSourcesForRecommendation, clipLength: recommendedClip)
-
-        let computedMaxClip = maximumClipLength
-        let maxClip = max(clipLength, computedMaxClip)
-        let minClip = min(clipLength, min(0.5, maxClip))
-
-        // 전체 길이는 시작·마지막 화면을 포함한 값이고 넘지 않는 예산이다.
-        let cards = cardsDuration
-        let totalValue: Double
-        let minTotal: Double
-        let maxTotal: Double
-        var budgetExplanation = budgetNotice
-        if let editScenes = scenes {
-            let actualSum = TrailerSceneEditor.outputBodyDuration(editScenes, outroLength: outroCard.isEnabled ? outroCard.duration : 0)
-            totalValue = actualSum + cards
-            let bounds = TrailerSceneEditor.budgetBodyBounds(scenes: editScenes, sources: sources)
-            minTotal = min(actualSum, bounds.minimum) + cards
-            maxTotal = max(actualSum, bounds.maximum) + cards
-            let reserved = editScenes.filter(\.budgetExcluded).count
-            if reserved > 0 {
-                let used = editScenes.filter { !$0.excluded }.count
-                budgetExplanation = [budgetNotice, "장면 \(used)개 사용 · 길이에 안 들어가는 덜 중요한 \(reserved)개는 통째로 뺐어요(목록에 '길이 맞춤으로 뺌'). 길이를 늘리면 다시 들어갑니다."]
-                    .compactMap { $0 }.joined(separator: "\n")
-            }
-        } else {
-            totalValue = total + cards
-            minTotal = 1.0 + cards
-            maxTotal = VideoTrailerBatchPlan.maximumRequestedDuration + cards
-        }
-
-        return VStack(alignment: .leading, spacing: ui(12)) {
-            TrailerAdaptiveDurationControl(
-                title: "전체 길이",
-                value: totalValue,
-                recommended: recommendedTotal + cards,
-                minValue: minTotal,
-                maxValue: maxTotal,
-                isNonlinear: true,
-                explanation: budgetExplanation,
-                formatValue: trailerFullDurationTitle,
-                candidateFormatValue: trailerCompactDurationTitle,
-                fixedChoices: (lower: [180], higher: [300]),
-                onCommit: { finalVal in
-                    setManualTotal(finalVal)
-                }
-            )
-
-            TrailerAdaptiveDurationControl(
-                title: scenes != nil ? "클립 길이 일괄 적용" : "영상 클립 길이",
-                value: clipLength,
-                recommended: recommendedClip,
-                minValue: minClip,
-                maxValue: maxClip,
-                isNonlinear: true,
-                explanation: "사진은 영상 클립 길이를 기준으로 중요도에 따라 조절돼요.",
-                formatValue: trailerSceneLengthTitle,
-                candidateFormatValue: trailerSceneLengthTitle,
-                fixedChoices: (lower: [1, 2], higher: [4, 6]),
-                recommendedActive: !clipChoiceExplicit,
-                onRecommended: { setExplicitClipLength(recommendedClip, recommended: true) },
-                onCommit: { finalVal in
-                    setExplicitClipLength(finalVal)
-                }
-            )
-
+        VStack(alignment: .leading, spacing: ui(12)) {
+            movieAuxiliaryTools
             clipOrderSection
         }
     }
 
     /// The whole length (title cards included) picked by hand (buttons or the slider). It is a hard budget: protected actions stay
-    /// whole and less important whole scenes leave (and come back when it grows). A length that cannot hold one whole scene changes nothing.
-    private func setManualTotal(_ value: Double) {
-        guard value.isFinite else { return }
-        let body = value - cardsDuration
-        // 예산은 장면 목록에서 맞춘다(자동 추천이면 전체 추천을 먼저 목록으로 옮긴다).
-        materializeSceneEditsIfNeeded()
-        if var next = scenes {
-            guard TrailerSceneEditor.fitScenesToBudget(scenes: &next, sources: sources, bodyTarget: body, capOnly: clipChoiceExplicit,
-                                                   outroLength: outroCard.isEnabled ? outroCard.duration : 0) != nil else {
-                let shortest = TrailerSceneEditor.budgetBodyBounds(scenes: next, sources: sources).minimum + cardsDuration
-                budgetNotice = "가장 짧은 장면도 동작이 잘리지 않으려면 전체 \(videoTrailerTime(shortest)) 이상이 필요해요. 이전 설정을 그대로 둡니다."
-                return
-            }
-            scenes = next
-            total = TrailerSceneEditor.outputBodyDuration(next, outroLength: outroCard.isEnabled ? outroCard.duration : 0)
-        } else {
-            total = min(VideoTrailerBatchPlan.maximumRequestedDuration, max(1, body))
-        }
-        budgetTarget = value
-        // 잠긴 클립의 합이 요청보다 길면 그 실제 길이가 이긴다. 요청한 짧은 길이를 달성했다고 보이지 않는다.
-        let actualWhole = TrailerSceneEditor.outputBodyDuration(scenes ?? [], outroLength: outroCard.isEnabled ? outroCard.duration : 0) + cardsDuration
-        budgetNotice = scenes != nil && actualWhole > value + 0.05
-            ? "직접 편집해 잠근 클립을 지키려고 전체 \(videoTrailerTime(actualWhole))로 만들어요(요청한 \(videoTrailerTime(value))보다 김). 잠금을 풀면 요청한 길이에 가깝게 다시 맞출 수 있어요."
-            : nil
-        guard var selection = music, selection.policy != .single else { return }
-        selection.policy = .single
-        selection.fitCount = 1
-        music = selection
-    }
-
-    /// 공통 영상 클립 길이를 명시적으로 변경한다.
-    /// `recommended` = 추천 버튼(보호를 아는 길이). 숫자·−/+·슬라이더는 그 길이 그대로다. 값이 같아도 누른 버튼으로 구분한다.
-    private func setExplicitClipLength(_ value: Double, recommended: Bool = false) {
-        let computedMaxClip = maximumClipLength
-        let maxClip = max(clipLength, computedMaxClip)
-        let minClip = min(clipLength, min(0.5, maxClip))
-        let valid = value.isFinite ? max(minClip, min(maxClip, value)) : 4.0
-        clipLength = valid
-        // V1 사진 비율 1회 안전하게 마이그레이션
-        for i in sources.indices where sources[i].isImage && sources[i].imageDurationPolicyVersion < 2 {
-            sources[i].imageDurationRatio = VideoTrailerPhotoQuality.migrateV1ToV2Ratio(sources[i].imageDurationRatio)
-            sources[i].imageDurationPolicyVersion = 2
-        }
-        if scenes != nil {
-            // 1·2·4·6(그 밖의 숫자)은 임팩트 둘레에 정확히, 추천은 동작 전체 보호(Android와 같은 규칙).
-            clipChoiceExplicit = !recommended
-            TrailerSceneEditor.applyExplicitClipLength(clipLength: valid, scenes: &scenes!, sources: &sources, recommended: recommended)
-            let actual = TrailerSceneEditor.outputBodyDuration(scenes ?? [], outroLength: outroCard.isEnabled ? outroCard.duration : 0)
-            total = actual
-            // 정한 음악 길이·전체 길이는 그대로 상한이다.
-            fitManualScenesToMusic()
-            refitToBudgetTarget(capOnly: true)
-        } else {
-            total = VideoTrailerBatchPlan.recommendedBudget(sources: sources, clipLength: valid)
-        }
-    }
-
     #if targetEnvironment(macCatalyst)
     private var macHeader: some View {
         VStack(spacing: 0) {
@@ -6434,6 +6401,9 @@ private struct TrailerSourceThumbnail: View {
 
 @MainActor
 final class VideoTrailerModel: ObservableObject {
+    let generalMovie: Bool
+    init(generalMovie: Bool = false) { self.generalMovie = generalMovie }
+    private(set) var savedRecordID: UUID?
     @Published private(set) var status = ""
     @Published private(set) var isBusy = false
     @Published private(set) var error: String?
@@ -6532,7 +6502,7 @@ final class VideoTrailerModel: ObservableObject {
         // The measurement itself (quality/fingerprint decode plus the optional DINO
         // similarity AND-gate) never touches the main actor: only the finished ratio
         // dictionary comes back here, and only this one commit ever applies it.
-        let handle = Task.detached(priority: .userInitiated) { () throws -> [Int: Double] in
+        let handle = Task.detached(priority: .userInitiated) { () throws -> (ratios: [Int: Double], groups: [Int: Int]) in
             var measurements: [(id: Int, measurement: VideoTrailerPhotoQuality.Measurement?)] = []
             for item in snapshot {
                 try Task.checkCancellation()
@@ -6544,7 +6514,7 @@ final class VideoTrailerModel: ObservableObject {
                 dinoEmbeddings = try await VideoTrailerPhotoSimilarityGate.embeddings(for: snapshot)
             }
             try Task.checkCancellation()
-            return VideoTrailerPhotoQuality.durationRatios(for: measurements, dinoEmbeddings: dinoEmbeddings)
+            return VideoTrailerPhotoQuality.planningGroups(for: measurements, dinoEmbeddings: dinoEmbeddings)
         }
         let ratios = try await withTaskCancellationHandler {
             try await handle.value
@@ -6560,7 +6530,8 @@ final class VideoTrailerModel: ObservableObject {
         let snapshotMap = Dictionary(uniqueKeysWithValues: snapshot)
         guard currentMap == snapshotMap else { return }
         for index in sources.indices {
-            if let ratio = ratios[sources[index].id] {
+            sources[index].photoGroup = ratios.groups[sources[index].id]
+            if let ratio = ratios.ratios[sources[index].id] {
                 sources[index].imageDurationRatio = ratio
                 sources[index].imageDurationPolicyVersion = 2
             }
@@ -7002,7 +6973,7 @@ final class VideoTrailerModel: ObservableObject {
         sourceByID: [Int: VideoTrailerSource], directory: URL, attemptFiles: inout [URL],
         imageClipCache: inout [String: URL], music: TrailerMusicSelection?,
         musicInput: (asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange)?,
-        voices: [TrailerComposerVoice], voiceoverCount: Int, activity: [Int: AudioActivityEnvelope],
+        voices: [TrailerComposerVoice], voiceoverCount: Int, activity: [Int: AudioActivityEnvelope], textMark: MovieTextMark?,
         exportOutput: inout URL?
     ) async throws -> CMTime {
         guard voices.count == voiceoverCount else { throw TrailerError.voiceoverMissing }
@@ -7042,7 +7013,7 @@ final class VideoTrailerModel: ObservableObject {
                 let composed = try await TrailerAdvancedComposer.build(
                     clips: clips, renderSize: renderSize,
                     music: musicInput.map { TrailerComposerMusic(selection: music, track: $0.track, range: $0.range) },
-                    voices: voices, activity: activity)
+                    voices: voices, activity: activity, textMark: textMark)
                 guard FileManager.default.fileExists(atPath: directory.path) else { throw TrailerError.outputMissing }
                 guard let session = AVAssetExportSession(asset: composed.composition, presetName: AVAssetExportPresetHighestQuality) else {
                     throw TrailerError.exportUnavailable
@@ -7090,7 +7061,7 @@ final class VideoTrailerModel: ObservableObject {
                 exporter = nil
                 try? FileManager.default.removeItem(at: output)
                 exportOutput = nil
-                guard attempt == 0, Self.isBisectableSourceFailure(error) else { throw error }
+                guard attempt == 0, !selected.contains(where: { $0.followsMovieTime }), Self.isBisectableSourceFailure(error) else { throw error }
                 status = "풀 수 없는 장면을 찾는 중…"
                 let bad = try await probeUnreadableScenes(selected, sourceByID: sourceByID, excluding: skippedScenes)
                 guard !bad.isEmpty else { throw error }
@@ -7328,7 +7299,7 @@ final class VideoTrailerModel: ObservableObject {
                             isImage: false, contentTypeIdentifier: source.contentTypeIdentifier,
                             captureDate: source.captureDate, imageDurationRatio: source.imageDurationRatio,
                             imageDurationPolicyVersion: source.imageDurationPolicyVersion,
-                            isImportant: source.isImportant)
+                            isImportant: source.isImportant, livePhotoID: source.livePhotoID, livePhotoChoice: source.livePhotoChoice, photoGroup: source.photoGroup)
                     }
                     highlightAnalyzedIDs.insert(source.id)
                 }
@@ -7360,7 +7331,7 @@ final class VideoTrailerModel: ObservableObject {
                revision: TrailerOutputRevision? = nil,
                introCard: TrailerTitleCard? = nil,
                outroCard: TrailerTitleCard? = nil,
-               voiceovers: [TrailerVoiceoverTake] = []) {
+               voiceovers: [TrailerVoiceoverTake] = [], textMark: MovieTextMark? = nil, onGenerated: (() -> Void)? = nil) {
         guard !isBusy, !items.isEmpty else { return }
         // 값 복사: 렌더가 도는 동안 편집이 바뀌어도 이번 렌더는 시작 때의 해설·사본만 쓴다.
         let voiceURLs = voiceFiles
@@ -7390,6 +7361,7 @@ final class VideoTrailerModel: ObservableObject {
             // reproduce the exact same zoom direction/focal point every time; the
             // per-clip seed derived from it still stays fixed for the whole clip.
             let generationSeed = Int.random(in: Int.min...Int.max)
+            var generated = false
             let activityID = UUID()
             awakeActivityID = activityID
             ScreenAwakeController.shared.beginActivity(activityID)
@@ -7404,6 +7376,7 @@ final class VideoTrailerModel: ObservableObject {
                 if self.runID == runID {
                     renderingRevision = nil
                     renderPlan = []
+                    if generated, !Task.isCancelled { onGenerated?() }
                 }
             }
             // Where the run stopped and what it was working on, for the failure log only.
@@ -7447,6 +7420,8 @@ final class VideoTrailerModel: ObservableObject {
                         throw error
                     }
                     await DownloadCache.shared.release(item)
+                    let livePhotoID = item.connectionID == LocalPhotoLibraryFileService.connectionID
+                        ? TrailerLivePhotoControl.verifiedIdentifier(item.path) : nil
                     var step = item.isImage ? "photo-decode" : "probe"
                     do {
                         if item.isImage {
@@ -7455,7 +7430,8 @@ final class VideoTrailerModel: ObservableObject {
                             let captureDate = Self.imageCaptureDate(at: staged) ?? item.modifiedAt
                             sources.append(VideoTrailerSource(id: index, name: item.name, url: staged,
                                 plan: VideoTrailerPlan(analysis: analysis, duration: trailerImageNominalDuration),
-                                isImage: true, contentTypeIdentifier: item.contentTypeIdentifier, captureDate: captureDate))
+                                isImage: true, contentTypeIdentifier: item.contentTypeIdentifier, captureDate: captureDate,
+                                livePhotoID: livePhotoID))
                             continue
                         }
                         let asset = AVURLAsset(url: staged)
@@ -7481,7 +7457,8 @@ final class VideoTrailerModel: ObservableObject {
                         }
                         let captureDate = (try? await asset.load(.creationDate))?.dateValue ?? item.modifiedAt
                         sources.append(VideoTrailerSource(id: index, name: item.name, url: staged,
-                            plan: VideoTrailerPlan(analysis: analysis, duration: duration), captureDate: captureDate))
+                            plan: VideoTrailerPlan(analysis: analysis, duration: duration), captureDate: captureDate,
+                            livePhotoID: livePhotoID))
                     } catch is CancellationError {
                         try? FileManager.default.removeItem(at: staged)
                         throw CancellationError()
@@ -7654,7 +7631,10 @@ final class VideoTrailerModel: ObservableObject {
 
                 // 배속·색·키프레임·디졸브·자막 큐 또는 음성 해설이 하나라도 있으면 청크를 따로 굽지 않고,
                 // 정상/복구된 입력 전체에 한 번에 같은 시간표를 적용하는 캐노니컬 합성 경로를 쓴다.
-                let advancedRender = selected.contains { $0.hasAdvancedEdits } || !voiceovers.isEmpty
+                // Scene captions use the same timed bitmap compositor as the editor and personal text marks.
+                let advancedRender = selected.contains { scene in
+                    scene.followsMovieTime || scene.hasAdvancedEdits || scene.caption.map { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
+                } || !voiceovers.isEmpty || textMark != nil
                 stage = "chunk-render"
                 renderPlan = selected
                 layout = "sources \(sources.count) skipped \(skippedCount) segments \(selected.count)"
@@ -7850,9 +7830,9 @@ final class VideoTrailerModel: ObservableObject {
                         selected: selected, cardClips: intermediateClips, renderSize: renderSize,
                         sourceByID: currentSourceByID, directory: directory, attemptFiles: &attemptFiles,
                         imageClipCache: &imageClipCache, music: music, musicInput: musicInput,
-                        voices: voiceovers.compactMap { take in
+                        voices: voiceovers.filter { !$0.outsideMovie }.compactMap { take in
                             voiceURLs[take.stableID].map { TrailerComposerVoice(take: take, url: $0) } },
-                        voiceoverCount: voiceovers.count, activity: activityBySourceID, exportOutput: &exportOutput)
+                        voiceoverCount: voiceovers.filter { !$0.outsideMovie }.count, activity: activityBySourceID, textMark: textMark, exportOutput: &exportOutput)
                     diagnostic.outputSeconds = cursor.seconds
                     layout += " advanced \(Int(renderSize.width))x\(Int(renderSize.height)) seconds \(Int(cursor.seconds))"
                 } else {
@@ -8026,6 +8006,26 @@ final class VideoTrailerModel: ObservableObject {
                 guard FileManager.default.fileExists(atPath: output.path) else { throw TrailerError.outputMissing }
                 let outputAsset = AVURLAsset(url: output)
                 guard try await outputAsset.load(.isPlayable) else { throw TrailerError.exportFailed }
+                if let manualScenes, manualScenes.contains(where: { !$0.excluded && $0.chosenMovieTime == true }) {
+                    guard selected.count == manualScenes.filter({ !$0.excluded }).count else { throw TrailerError.requestedVideoDurationMismatch }
+                    let intro = introCard?.isEnabled == true ? introCard!.duration : 0
+                    let outro = outroCard?.isEnabled == true ? outroCard!.duration : 0
+                    let visual = intro + TrailerSceneEditor.outputBodyDuration(manualScenes, outroLength: outro) + outro
+                    let expected = max(visual, voiceovers.compactMap(\.requiredOutputEnd).max() ?? 0)
+                    guard let video = try await outputAsset.loadTracks(withMediaType: .video).first else {
+                        throw TrailerError.requestedVideoDurationMismatch
+                    }
+                    // The video track is authoritative. AAC priming/padding can make
+                    // the container look long enough even if its picture ends early.
+                    let range = try await video.load(.timeRange)
+                    let frame = 1.0 / 30 + 0.000001
+                    guard range.isValid, range.duration.isNumeric,
+                          abs(range.start.seconds) <= frame,
+                          abs(range.duration.seconds - expected) <= frame,
+                          abs(range.end.seconds - expected) <= frame else {
+                        throw TrailerError.requestedVideoDurationMismatch
+                    }
+                }
                 // Cancelled while verifying: nothing is published.
                 try Task.checkCancellation()
                 let workspace = Self.workspaceState(directory: directory, output: output, sources: sources)
@@ -8047,7 +8047,8 @@ final class VideoTrailerModel: ObservableObject {
                 savedFilename = nil
                 // The edit state this run snapshotted when it began, never the one on screen now.
                 outputRevision = revision
-                outputName = TrailerNaming.outputFilename(mode: mode)
+                generated = true
+                outputName = TrailerNaming.outputFilename(mode: mode, generalMovie: generalMovie)
                 self.aspectRatio = aspectRatio
                 self.music = music
                 scenes = selected
@@ -8172,17 +8173,19 @@ final class VideoTrailerModel: ObservableObject {
                 imageDurationPolicyVersion: source.imageDurationPolicyVersion,
                 isImportant: source.isImportant,
                 verifiedPeakTimes: unverifiedAnalysisIDs.contains(source.id) ? nil : analysis.verifiedPeakTimes,
-                transientTimes: unverifiedAnalysisIDs.contains(source.id) ? nil : analysis.transientTimes)
+                transientTimes: unverifiedAnalysisIDs.contains(source.id) ? nil : analysis.transientTimes,
+                livePhotoID: source.livePhotoID, livePhotoChoice: source.livePhotoChoice, photoGroup: source.photoGroup)
         }
         var musicRow: TrailerProjectRecord.Music?
         var musicFile: URL?
         if let music = draft.music {
             musicFile = stagedMusicFile(music) ?? (FileManager.default.fileExists(atPath: music.url.path) ? music.url : nil)
             musicRow = TrailerProjectRecord.Music(recordID: music.recordID, name: music.name, file: "",
-                duration: music.duration, policy: music.policy.rawValue, fitCount: music.fitCount, autoDuck: music.autoDuck, level: music.level)
+                duration: music.duration, policy: music.policy.rawValue, fitCount: music.fitCount, autoDuck: music.autoDuck,
+                level: music.level, fadeIn: music.fadeIn, fadeOut: music.fadeOut)
         }
         let record = TrailerProjectRecord(
-            id: id, customTitle: existing?.customTitle, mode: mode == .mediaMusic ? "mediaMusic" : "trailer",
+            id: id, customTitle: existing?.customTitle, generalMovie: generalMovie ? true : nil, mode: mode == .mediaMusic ? "mediaMusic" : "trailer",
             createdAt: existing?.createdAt ?? createdAt ?? Date(), updatedAt: Date(), revision: existing?.revision ?? 0,
             sources: rows, nextSourceID: itemCount, removedSourceIDs: Array(removedSourceIDs.union(removedByDraft)).sorted(),
             skippedSourceIDs: Array(skippedSourceIDs).sorted(), knownSourceIDs: Array(draft.knownIDs).sorted(),
@@ -8197,8 +8200,8 @@ final class VideoTrailerModel: ObservableObject {
             outroCard: draft.outroCard,
             anchorsMigrated: true,
             budgetTarget: draft.budgetTarget,
-            clipChoiceExplicit: draft.clipChoiceExplicit ? true : nil,
-            voiceovers: draft.voiceovers.isEmpty ? nil : draft.voiceovers)
+            clipChoiceExplicit: draft.clipChoiceExplicit ? true : nil, projectSceneSeconds: draft.projectSceneSeconds,
+            voiceovers: draft.voiceovers.isEmpty ? nil : draft.voiceovers, textMark: draft.textMark)
         // 저장 요청 시점의 임시 사본 위치를 값으로 고정한다. 저장 뒤에 편집이 바뀌어도 이 요청은 그대로 복사한다.
         var voiceStaged: [UUID: URL] = [:]
         for take in draft.voiceovers { if let url = voiceFiles[take.stableID] { voiceStaged[take.stableID] = url } }
@@ -8272,7 +8275,7 @@ final class VideoTrailerModel: ObservableObject {
                 contentTypeIdentifier: row.contentTypeIdentifier, captureDate: row.captureDate,
                 imageDurationRatio: row.imageDurationRatio,
                 imageDurationPolicyVersion: row.imageDurationPolicyVersion ?? 1,
-                isImportant: row.isImportant ?? false)
+                isImportant: row.isImportant ?? false, livePhotoID: row.livePhotoID, livePhotoChoice: row.livePhotoChoice, photoGroup: row.photoGroup)
         }
         highlightAnalyzedIDs = Set(record.sources.filter(\.highlightAnalyzed).map(\.id))
         unverifiedAnalysisIDs = record.mode == "mediaMusic" ? [] : Set(record.sources
@@ -8289,7 +8292,8 @@ final class VideoTrailerModel: ObservableObject {
             musicSnapshots[row.recordID] = copy
             restoredMusic = TrailerMusicSelection(recordID: row.recordID, name: row.name, url: copy,
                 duration: row.duration, policy: TrailerMusicPolicy(rawValue: row.policy) ?? .single,
-                fitCount: row.fitCount, autoDuck: row.autoDuck, level: min(1, max(0, row.level ?? 1)))
+                fitCount: row.fitCount, autoDuck: row.autoDuck, level: min(1, max(0, row.level ?? 1)),
+                fadeIn: row.fadeIn ?? false, fadeOut: row.fadeOut ?? false)
         }
         let ratio = record.aspectRatio.flatMap(OutputAspectRatio.init(rawValue:))
         aspectRatio = ratio
@@ -8299,7 +8303,7 @@ final class VideoTrailerModel: ObservableObject {
                 outputURL = copy
                 music = restoredMusic
                 outputName = TrailerNaming.outputFilename(
-                    mode: record.outputMode == "mediaMusic" ? .mediaMusic : .trailer, date: record.updatedAt)
+                    mode: record.outputMode == "mediaMusic" ? .mediaMusic : .trailer, date: record.updatedAt, generalMovie: generalMovie)
                 status = "저장된 완성 영상을 불러왔습니다."
             }
         }
@@ -8317,6 +8321,8 @@ final class VideoTrailerModel: ObservableObject {
         draft.outroCard = record.outroCard ?? TrailerTitleCard()
         draft.budgetTarget = record.budgetTarget
         draft.clipChoiceExplicit = record.clipChoiceExplicit == true
+        draft.projectSceneSeconds = record.projectSceneSeconds
+        draft.textMark = record.textMark
         draft.voiceovers = record.voiceovers ?? []
         voiceFiles = [:]
         for take in draft.voiceovers where !take.relativeFile.isEmpty {
@@ -8347,7 +8353,7 @@ final class VideoTrailerModel: ObservableObject {
         isBusy = true
         isSaving = true
         error = nil
-        let savedName = outputName ?? TrailerNaming.outputFilename(mode: revision.mode)
+        let savedName = outputName ?? TrailerNaming.outputFilename(mode: revision.mode, generalMovie: generalMovie)
         task = Task {
             defer { isSaving = false }
             do {
@@ -8358,6 +8364,7 @@ final class VideoTrailerModel: ObservableObject {
                     self.error = "폰하드에 저장한 파일이 비어 있습니다. 다시 저장해 주세요."
                 } else if self.outputURL == outputURL {
                     isSaved = true
+                    savedRecordID = record.id
                     savedFilename = record.originalFilename
                     status = "폰하드에 저장했습니다 · \(record.originalFilename)"
                 }
@@ -8396,7 +8403,8 @@ final class VideoTrailerModel: ObservableObject {
                     plan: VideoTrailerPlan(analysis: item.analysis, duration: old.duration),
                     isImage: false, contentTypeIdentifier: old.contentTypeIdentifier,
                     captureDate: old.captureDate, imageDurationRatio: old.imageDurationRatio,
-                    imageDurationPolicyVersion: old.imageDurationPolicyVersion, isImportant: old.isImportant)
+                    imageDurationPolicyVersion: old.imageDurationPolicyVersion, isImportant: old.isImportant,
+                    livePhotoID: old.livePhotoID, livePhotoChoice: old.livePhotoChoice, photoGroup: old.photoGroup)
                 self.highlightAnalyzedIDs.insert(old.id)
                 self.unverifiedAnalysisIDs.remove(old.id)
                 changed = true
@@ -8943,11 +8951,18 @@ struct TrailerPreviewPlayPauseButton: View {
 
     var body: some View {
         Button { bridge.togglePlayback() } label: {
-            SharedPlayerCircleLabel(systemImage: bridge.isPlaying ? "pause.fill" : "play.fill")
+            Image(systemName: bridge.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 20, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(.black.opacity(0.82), in: Circle())
+                .overlay { Circle().stroke(.white.opacity(0.6), lineWidth: 1) }
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .disabled(!bridge.hasPlayer)
         .opacity(bridge.hasPlayer ? 1 : 0.5)
         .accessibilityLabel(bridge.isPlaying ? "일시 정지" : "재생")
+        .accessibilityValue("\(videoTrailerTime(bridge.currentSeconds)) / \(videoTrailerTime(bridge.durationSeconds))")
         #if targetEnvironment(macCatalyst)
         .keyboardShortcut(.space, modifiers: [])
         #endif

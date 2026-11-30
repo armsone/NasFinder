@@ -305,7 +305,7 @@ struct WorkbenchPocketView: View {
         .navigationDestination(isPresented: $isFinderPresented) { WorkbenchFinderSourcePage(pocketID: pocketID) }
         .trailerEditorCover(item: $editor, onDismiss: { run.finish() }) { presentation in
             VideoTrailerView(items: presentation.items, service: presentation.service, mode: presentation.mode,
-                             keepsSelectionOrder: false, originPrivate: presentation.originPrivate)
+                             keepsSelectionOrder: false, originPrivate: presentation.originPrivate, generalMovie: true)
                 .environmentObject(inboxStore)
         }
         .onChange(of: run.phase) { _, phase in
@@ -330,8 +330,8 @@ struct WorkbenchPocketView: View {
         } message: {
             Text("'\(capturedRemovalPocketName)' 포켓에서 참조 \(capturedRemovalCount)개만 지웁니다. 사진·영상 원본과 앱에 있던 기존 복사본은 지워지지 않습니다.")
         }
-        .confirmationDialog("선택한 재료를 삭제할까요?", isPresented: $isDeleteSelectedConfirmationPresented, titleVisibility: .visible) {
-            Button("선택한 재료 삭제", role: .destructive) { confirmBatchRemoval() }
+        .confirmationDialog("선택한 항목을 이 포켓에서 뺄까요?", isPresented: $isDeleteSelectedConfirmationPresented, titleVisibility: .visible) {
+            Button("포켓에서 빼기", role: .destructive) { confirmBatchRemoval() }
             Button("취소", role: .cancel) { capturedRemovalIDs = [] }
         } message: {
             Text("'\(capturedRemovalPocketName)' 포켓에서 선택한 참조 \(capturedRemovalCount)개만 지웁니다. 사진·영상 원본과 기존 복사본은 지워지지 않습니다.")
@@ -371,7 +371,11 @@ struct WorkbenchPocketView: View {
             if pocket.entries.isEmpty {
                 PorcelainStateView(
                     systemImage: "nf.pocket", title: "비어 있는 포켓입니다",
-                    message: "담기에서 파일이나 폴더를 골라 이 포켓에 담으세요. 원본은 그대로 보관됩니다.")
+                    message: "같이 쓸 사진과 파일을 여기에 모아 두세요.") {
+                        Button("파일 찾아 담기") { isFinderPresented = true }
+                            .buttonStyle(PorcelainProminentButtonStyle())
+                            .disabled(store.isReadOnly || run.isBusy)
+                    }
             } else {
                 List {
                     ForEach(pocket.entries) { entry in
@@ -436,7 +440,7 @@ struct WorkbenchPocketView: View {
                 .disabled(run.isBusy)
                 if !selected.isEmpty {
                     let visibleSelected = pocket.entries.filter { $0.isVisibleNow && selected.contains($0.id) }
-                    Button("선택한 재료 삭제 (\(visibleSelected.count)개)", interfaceSystemImage: "trash", role: .destructive) {
+                    Button("선택한 \(visibleSelected.count)개를 포켓에서 빼기", interfaceSystemImage: "minus.circle", role: .destructive) {
                         guard !run.isBusy else { return }
                         capturedRemovalIDs = Set(visibleSelected.map(\.id))
                         capturedRemovalCount = visibleSelected.count
@@ -605,7 +609,10 @@ struct WorkbenchView: View {
                 if store.pockets.isEmpty && !store.isReadOnly {
                     PorcelainStateView(
                         systemImage: "tray.2", title: "작업대가 비어 있습니다",
-                        message: "포켓을 만들어 영상 제작이나 미디어 전송에 쓸 파일을 담으세요. 원본은 그대로 보관됩니다.")
+                        message: "같이 쓰려는 사진과 파일을 포켓에 모아 두세요.") {
+                            Button("첫 포켓 만들기") { newName = ""; isCreating = true }
+                                .buttonStyle(PorcelainProminentButtonStyle())
+                        }
                 } else {
                     pocketList
                 }
@@ -616,7 +623,7 @@ struct WorkbenchView: View {
             .toolbar {
                 if path.isEmpty, embeddedClose == nil, let rootBack {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: rootBack) { Image(interfaceSystemName: "chevron.left", pointSize: 20, tintable: true) }
+                        Button(action: rootBack) { Label("뒤로", systemImage: "chevron.backward").labelStyle(.titleAndIcon) }
                             .accessibilityLabel("뒤로")
                     }
                 }

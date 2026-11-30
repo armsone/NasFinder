@@ -9,16 +9,21 @@ import UniformTypeIdentifiers
 struct LocalPhotoLibraryView: View {
     @Environment(\.trailerProjectSink) private var projectSink
     private let initialMode: VideoTrailerMode?
+    private let moviePreset: MoviePreset?
+    private let openingPage: MediaSourcePage?
     /// Mac 파인더의 '내 사진·영상'에서만 true. 사이드바가 다른 소스를 이미 열어 주므로 거기서만 중복 탭을 숨긴다.
     /// 영상 만들기 재료 고르기 등 나머지는 모든 소스 탭을 보여 준다(주변 사이드바 환경값에 기대지 않는다).
     private let hidesDuplicateSources: Bool
-    init(initialMode: VideoTrailerMode? = nil, hidesDuplicateSources: Bool = false) {
+    init(initialMode: VideoTrailerMode? = nil, hidesDuplicateSources: Bool = false, moviePreset: MoviePreset? = nil, openingPage: MediaSourcePage? = nil) {
         self.initialMode = initialMode
+        self.moviePreset = moviePreset
+        self.openingPage = openingPage
         self.hidesDuplicateSources = hidesDuplicateSources
     }
 
     private var scope: LocalPhotoLibrarySelectionStore.Scope {
         if projectSink != nil { return .project }
+        if let moviePreset { return .preset(moviePreset) }
         switch initialMode {
         case .mediaMusic: return .mediaMusic
         case .trailer: return .trailer
@@ -27,7 +32,7 @@ struct LocalPhotoLibraryView: View {
     }
     var body: some View {
         LocalPhotoLibraryPicker(initialMode: initialMode, hidesDuplicateSources: hidesDuplicateSources,
-                                session: LocalPhotoLibrarySelectionStore.store(for: scope))
+                                moviePreset: moviePreset, openingPage: openingPage, session: LocalPhotoLibrarySelectionStore.store(for: scope))
     }
 }
 
@@ -40,10 +45,15 @@ private struct LocalPhotoLibraryPicker: View {
     @EnvironmentObject private var inboxStore: SharedInboxStore
     @Environment(\.scenePhase) private var scenePhase
     private let initialMode: VideoTrailerMode?
+    private let moviePreset: MoviePreset?
+    private let openingPage: MediaSourcePage?
+    @State private var didOpenPage = false
     @ObservedObject private var session: LocalPhotoLibrarySelectionStore
     private let hidesDuplicateSources: Bool
-    init(initialMode: VideoTrailerMode?, hidesDuplicateSources: Bool, session: LocalPhotoLibrarySelectionStore) {
+    init(initialMode: VideoTrailerMode?, hidesDuplicateSources: Bool, moviePreset: MoviePreset?, openingPage: MediaSourcePage?, session: LocalPhotoLibrarySelectionStore) {
         self.initialMode = initialMode
+        self.moviePreset = moviePreset
+        self.openingPage = openingPage
         self.hidesDuplicateSources = hidesDuplicateSources
         self.session = session
     }
@@ -120,7 +130,7 @@ private struct LocalPhotoLibraryPicker: View {
     private var navigationTitleText: String {
         switch initialMode {
         case .mediaMusic: "뮤직비디오"
-        case .trailer: "영상 만들기"
+        case .trailer: moviePreset.map { "\($0.rawValue)에 넣을 미디어" } ?? "영화에 넣을 미디어"
         case nil: "내 미디어"
         }
     }
@@ -134,12 +144,9 @@ private struct LocalPhotoLibraryPicker: View {
             HStack(spacing: 0) {
                 // 파일 브라우저의 뒤로와 같은 모양(32pt 강조 원 + 44pt 터치). 길게 누르기 동작은 파일 브라우저에만 있다.
                 Button { dismiss() } label: {
-                    InterfaceIcon(systemName: "chevron.left", size: ui(20))
-                        .font(.system(size: ui(17), weight: .semibold))
-                        .foregroundStyle(PorcelainMetrics.accent)
-                        .frame(width: ui(32), height: ui(32))
-                        .background(PorcelainMetrics.accent.opacity(0.12), in: Circle())
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                    Label("뒤로", systemImage: "chevron.backward")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(PorcelainMetrics.accent)
+                        .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityLabel("뒤로")
                 Text(navigationTitleText).porcelainFont(.section, weight: .semibold)
                     .foregroundStyle(PorcelainMetrics.graphite)
@@ -155,6 +162,7 @@ private struct LocalPhotoLibraryPicker: View {
         }
         .onAppear {
             // 이전에 다른 출처 탭에 있었어도 사이드바가 맡는 출처 탭이 없는 창에서는 사진으로 돌아온다.
+            if !didOpenPage, let openingPage { sourcePage = openingPage; didOpenPage = true }
             if !sourcePages.contains(sourcePage) { sourcePage = .photos }
         }
         .background(PorcelainMetrics.paper.ignoresSafeArea())
@@ -191,9 +199,6 @@ private struct LocalPhotoLibraryPicker: View {
         .onChange(of: pickerSelection) { _, selected in addPickerItems(selected) }
         .task {
             isCleanupPendingOnDeparture = false
-            if LocalPhotoLibraryCalendarService.authorizationStatus == .notDetermined {
-                _ = await LocalPhotoLibraryCalendarService.requestAccess()
-            }
             await refreshLibrary()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -235,7 +240,7 @@ private struct LocalPhotoLibraryPicker: View {
         .routesTrailerSelection($trailerSelection, service: { editingService ?? service }, sink: projectSink)
         .trailerEditorCover(item: trailerCoverBinding($trailerSelection, sink: projectSink)) { selection in
             VideoTrailerView(items: selection.items, service: editingService ?? service, mode: selection.mode,
-                             keepsSelectionOrder: selection.keepsSelectionOrder)
+                             keepsSelectionOrder: selection.keepsSelectionOrder, moviePreset: moviePreset, generalMovie: true)
         }
         .fullScreenCover(item: $previewItem) { item in
             RemotePreviewView(item: item, sequentialItems: previewItems, service: previewService ?? service,
@@ -328,12 +333,23 @@ private struct LocalPhotoLibraryPicker: View {
     }
     private var photoAccessContent: some View {
         ContentUnavailableView {
-            Label("사진 보관함 접근이 꺼져 있습니다", interfaceSystemImage: "lock")
+            Label("사진·영상 고르기", interfaceSystemImage: "photo.on.rectangle")
         } description: {
-            Text("설정에서 사진 접근을 허용하거나 시스템 선택기로 필요한 항목만 선택할 수 있습니다. 기존 선택 항목은 유지됩니다.")
+            if authorizationStatus == .notDetermined || authorizationStatus == .denied {
+                Text("보관함을 연결하면 허용한 사진과 영상을 여기서 바로 볼 수 있습니다.")
+            }
         } actions: {
-            Button("설정에서 사진 접근 확인") { openPhotoSettings() }
-            Button("시스템 사진 선택기") { isPickerPresented = true }.buttonStyle(PorcelainProminentButtonStyle())
+            Button("필요한 사진·영상만 고르기") { isPickerPresented = true }.buttonStyle(PorcelainProminentButtonStyle())
+            if authorizationStatus == .notDetermined {
+                Button("사진 보관함 연결") {
+                    Task {
+                        _ = await LocalPhotoLibraryCalendarService.requestAccess()
+                        await refreshLibrary()
+                    }
+                }
+            } else if authorizationStatus == .denied {
+                Button("사진 접근 설정 열기") { openPhotoSettings() }
+            }
         }
     }
     private var bottomActionBar: some View {
@@ -371,7 +387,8 @@ private struct LocalPhotoLibraryPicker: View {
         .overlay(alignment: .top) { PorcelainMetrics.line.frame(height: 0.5) }
     }
     @ViewBuilder private var footerStatusRow: some View {
-        Text("선택됨 \(entries.count)개").font(.ui(.footnote)).foregroundStyle(PorcelainMetrics.secondary)
+        let basket = initialMode == .mediaMusic ? "뮤직비디오에 담긴 재료" : initialMode != nil || projectSink != nil ? "영화에 담긴 재료" : "담아 둔 미디어"
+        Text("\(basket) \(entries.count)개").font(.ui(.footnote)).foregroundStyle(PorcelainMetrics.secondary)
         if !entries.isEmpty {
             Button("미리보기", interfaceSystemImage: "eye") {
                 startPreparation { await previewSelected() }
@@ -382,17 +399,18 @@ private struct LocalPhotoLibraryPicker: View {
     }
     @ViewBuilder private func footerActionButtons(fillsWidth: Bool) -> some View {
         Group {
-            Button {
-                pendingPhoneHardCopy = nil
-                inboxStore.reload()
-                isChoosingPhoneHardDestination = true
-            } label: { footerActionLabel("폰하드 복사", fillsWidth: fillsWidth) }
-            Button {
-                presentWorkbenchAdd()
-            } label: { footerActionLabel("작업대에 담기", fillsWidth: fillsWidth) }
+            Menu {
+                Button("담긴 재료 폰하드에 복사", systemImage: "doc.on.doc") {
+                    pendingPhoneHardCopy = nil
+                    inboxStore.reload()
+                    isChoosingPhoneHardDestination = true
+                }
+                Button("담긴 재료 작업대에 담기", systemImage: "tray.2") { presentWorkbenchAdd() }
+            } label: { Label("재료 더 보기", systemImage: "ellipsis.circle").font(.footnote).frame(minHeight: 44) }
+                .buttonStyle(.plain)
             Button {
                 startPreparation { await beginTrailer(mode: initialMode ?? .trailer) }
-            } label: { footerActionLabel(projectSink == nil ? "바로 영상 제작" : "현재 프로젝트에 추가", fillsWidth: fillsWidth) }
+            } label: { footerActionLabel(projectSink == nil ? "초안 보기" : "현재 프로젝트에 추가", fillsWidth: fillsWidth) }
         }
         .font(PorcelainTypeface.font(size: 14, weight: .medium))
         .buttonStyle(PorcelainProminentButtonStyle())

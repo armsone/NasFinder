@@ -4,11 +4,14 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import OSLog
 
 // MARK: - Composition Layer
 
 /// A concrete visual layer participating in custom video composition (1..2 layers per instruction).
 struct TrailerCompositionLayer: Equatable, Sendable {
+    var localSourceURL: URL?
+    var localSourceStart: Double
     var sourceTrackID: CMPersistentTrackID
     var mapping: TrailerClipTimeMapping
     var baseTransform: CGAffineTransform
@@ -22,6 +25,7 @@ struct TrailerCompositionLayer: Equatable, Sendable {
 
     init(
         sourceTrackID: CMPersistentTrackID,
+        localSourceURL: URL? = nil, localSourceStart: Double = 0,
         mapping: TrailerClipTimeMapping,
         baseTransform: CGAffineTransform = .identity,
         colorAdjustment: TrailerColorAdjustment? = nil,
@@ -32,6 +36,8 @@ struct TrailerCompositionLayer: Equatable, Sendable {
         outgoingOverlapWeight: Double? = nil,
         incomingOverlapWeight: Double? = nil
     ) {
+        self.localSourceURL = localSourceURL
+        self.localSourceStart = localSourceStart
         self.sourceTrackID = sourceTrackID
         self.mapping = mapping
         self.baseTransform = baseTransform
@@ -190,6 +196,9 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
     private var currentRenderContext: AVVideoCompositionRenderContext?
     private var pendingTickets: [ObjectIdentifier: RequestTicket] = [:]
 
+    // The renderer owns these on its serial queue. Decode the same source/time when AVFoundation
+    // omits the incoming composition buffer at a variable-frame-rate cut.
+    private let cutFrameReaders = NSCache<NSURL, AVAssetImageGenerator>()
     private let ciContext: CIContext
 
     override init() {
@@ -199,6 +208,7 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
         ]
         self.ciContext = CIContext(options: options)
         super.init()
+        cutFrameReaders.countLimit = 4
         self.renderQueue.setSpecific(key: Self.queueKey, value: ())
     }
 
@@ -209,7 +219,9 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
             kCVPixelBufferPixelFormatTypeKey as String: [
                 kCVPixelFormatType_32BGRA,
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             ] as [UInt32]
         ]
     }
@@ -221,11 +233,11 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
     }
 
     var supportsHDRSourceFrames: Bool {
-        false
+        true
     }
 
     var supportsWideColorSourceFrames: Bool {
-        false
+        true
     }
 
     // MARK: - One-Shot Atomic Completion Gate
@@ -311,6 +323,13 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
             let composedBuffer = try self.renderFrame(for: request, instruction: instruction)
             self.finishRequest(ticket: ticket, action: .success(composedBuffer))
         } catch {
+            if let failure = error as? TrailerCompositorError,
+               let instruction = request.videoCompositionInstruction as? TrailerVideoCompositionInstruction {
+                let at = request.compositionTime.seconds
+                let start = instruction.timeRange.start.seconds, end = instruction.timeRange.end.seconds
+                Logger(subsystem: "com.armsone.nasfinder", category: "MovieComposition").error(
+                    "composition error at \(at, privacy: .public)s in \(start, privacy: .public)..<\(end, privacy: .public): \(failure.localizedDescription, privacy: .public)")
+            }
             self.finishRequest(ticket: ticket, action: .error(error))
         }
     }
@@ -331,10 +350,28 @@ final class TrailerVisualCompositor: NSObject, AVVideoCompositing, @unchecked Se
         }
 
         func renderLayerImage(layer: TrailerCompositionLayer) throws -> CIImage {
-            guard let sourcePixelBuffer = request.sourceFrame(byTrackID: layer.sourceTrackID) else {
+            var image: CIImage
+            if let buffer = request.sourceFrame(byTrackID: layer.sourceTrackID) {
+                image = CIImage(cvPixelBuffer: buffer)
+            } else if let url = layer.localSourceURL {
+                let key = url as NSURL
+                let reader = cutFrameReaders.object(forKey: key) ?? AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                cutFrameReaders.setObject(reader, forKey: key)
+                reader.appliesPreferredTrackTransform = false
+                let tolerance = CMTime(value: 1, timescale: 20)
+                reader.requestedTimeToleranceBefore = tolerance
+                reader.requestedTimeToleranceAfter = tolerance
+                let offset = max(0, min(layer.mapping.sourceLength, (outputTime - layer.mapping.outputStart) * layer.mapping.rate))
+                let point = CMTime(seconds: layer.localSourceStart + offset, preferredTimescale: 60_000)
+                var actual = CMTime.invalid
+                guard let frame = try? reader.copyCGImage(at: point, actualTime: &actual),
+                      actual.isNumeric, abs(actual.seconds - point.seconds) <= tolerance.seconds + 0.001 else {
+                    throw TrailerCompositorError.missingSourceFrame(trackID: layer.sourceTrackID)
+                }
+                image = CIImage(cgImage: frame)
+            } else {
                 throw TrailerCompositorError.missingSourceFrame(trackID: layer.sourceTrackID)
             }
-            var image = CIImage(cvPixelBuffer: sourcePixelBuffer)
 
             // Step 1: CIColorControls
             if let color = layer.colorAdjustment, !color.isNeutral {

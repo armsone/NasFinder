@@ -27,12 +27,13 @@ struct TrailerDraftEntry: Identifiable {
     var suspendedAt = Date()
     /// The name the user gave this project, if any.
     var customTitle: String?
+    var generalMovie = false
     /// 비공개 편집본(nil = 공개). 목록·열기에서 일반 모드는 공개만 본다.
     var isPrivate: Bool?
 
     var title: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
-        let kind = mode == .mediaMusic ? "뮤직비디오" : "예고편"
+        let kind = mode == .mediaMusic ? "뮤직비디오" : generalMovie ? "영화" : "예고편"
         let shown = items.filter { $0.isTrailerEligible }
         guard let first = shown.first else { return kind }
         return shown.count == 1 ? "\(kind) · \(first.name)" : "\(kind) · \(first.name) 외 \(shown.count - 1)개"
@@ -109,6 +110,7 @@ final class TrailerDraftStore: ObservableObject {
         }
         entry.suspendedAt = record.updatedAt
         entry.customTitle = record.customTitle
+        entry.generalMovie = record.generalMovie == true
         entry.isPrivate = record.isPrivate
         return entry
     }
