@@ -84,16 +84,40 @@ final class ConnectionStore: ObservableObject {
     func add(_ connection: RemoteConnection, oauthCredential: OAuthCredential) async throws {
         try requireWritableStorage()
         var connection = connection
+        // 신규 Dropbox 연결은 account_id를 확보한 뒤에만 저장한다.
+        if oauthCredential.provider == .dropbox, (oauthCredential.accountIdentifier ?? "").isEmpty {
+            throw NasFinderError.invalidConfiguration("Dropbox 계정 ID를 확인하지 못했습니다. 다시 시도해 주세요.")
+        }
         if connection.isPrivate == nil { connection.isPrivate = PrivacyMode.shared.newRecordFlag }
         try credentialStore.save(.oauth(oauthCredential), for: connection.id)
         allConnections.append(connection)
         persist()
     }
 
-    func update(_ connection: RemoteConnection, oauthCredential: OAuthCredential) async throws {
+    /// Dropbox는 두 쪽 account_id가 모두 있고 일치할 때만 같은 계정이다. 누락·불일치는 모두 차단 대상이다(이메일은 비교하지 않는다).
+    nonisolated static func isDifferentAccount(
+        _ old: OAuthCredential, _ new: OAuthCredential, verifiedOldAccountID: String? = nil
+    ) -> Bool {
+        guard old.provider == .dropbox, new.provider == .dropbox else { return false }
+        let oldID = old.accountIdentifier ?? verifiedOldAccountID
+        guard let oldID, !oldID.isEmpty, let newID = new.accountIdentifier, !newID.isEmpty else { return true }
+        return oldID != newID
+    }
+
+    func update(
+        _ connection: RemoteConnection, oauthCredential: OAuthCredential, verifiedOldAccountID: String? = nil
+    ) async throws {
         try requireWritableStorage()
         guard let index = allConnections.firstIndex(where: { $0.id == connection.id }) else {
             throw NasFinderError.invalidResponse
+        }
+        // 같은 연결(UUID)에 다른 Dropbox 계정을 덮어쓰면 즐겨찾기·썸네일·다운로드 캐시가 섞인다.
+        // 이전 토큰이 없거나 조회 실패·ID 누락으로 같은 계정임을 확인하지 못해도 기존 연결을 덮어쓰지 않는다.
+        if oauthCredential.provider == .dropbox {
+            guard let stored = try credentialStore.oauthCredential(for: connection.id),
+                  !Self.isDifferentAccount(stored, oauthCredential, verifiedOldAccountID: verifiedOldAccountID) else {
+                throw NasFinderError.invalidConfiguration("기존 연결과 같은 Dropbox 계정임을 확인하지 못했습니다. 기존 연결은 유지됩니다. 새 연결로 추가해 주세요.")
+            }
         }
         try credentialStore.save(.oauth(oauthCredential), for: connection.id)
         var connection = connection

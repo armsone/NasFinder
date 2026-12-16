@@ -105,7 +105,9 @@ final class CloudOAuthAuthorizer: NSObject, ObservableObject, ASWebAuthenticatio
             accessToken: accessToken,
             refreshToken: object["refresh_token"] as? String,
             expirationDate: expiresIn.map { Date().addingTimeInterval($0) },
-            accountIdentifier: nil,
+            // Dropbox 토큰 응답의 account_id만 계정 식별자로 쓴다(이메일은 표시 전용).
+            accountIdentifier: configuration.provider == .dropbox
+                ? (object["account_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } : nil,
             grantedScopes: scopeText?.split(separator: " ").map(String.init) ?? configuration.scopes
         )
     }

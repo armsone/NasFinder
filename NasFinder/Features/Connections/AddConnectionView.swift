@@ -526,7 +526,11 @@ struct AddConnectionView: View {
         errorMessage = nil
         defer { isSaving = false }
         do {
-            let credential = try await oauthAuthorizer.authorize(provider: provider)
+            var credential = try await oauthAuthorizer.authorize(provider: provider)
+            var verifiedOldAccountID: String?
+            if provider == .dropbox {
+                (credential, verifiedOldAccountID) = try await credentialWithDropboxAccountID(credential)
+            }
             var connection = RemoteConnection(
                 id: editingConnection?.id ?? UUID(),
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? kind.title : name,
@@ -549,12 +553,49 @@ struct AddConnectionView: View {
             if editingConnection == nil {
                 try await store.add(connection, oauthCredential: credential)
             } else {
-                try await store.update(connection, oauthCredential: credential)
+                try await store.update(connection, oauthCredential: credential, verifiedOldAccountID: verifiedOldAccountID)
             }
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// 새 로그인의 account_id를 확정하고, 기존 연결 재인증이면 이전 계정과 같은지 확인한다.
+    /// 이전 토큰이 없거나 조회 실패·ID 누락이면 같은 계정임을 확인할 수 없으므로 덮어쓰지 않고 차단한다.
+    @MainActor
+    private func credentialWithDropboxAccountID(
+        _ credential: OAuthCredential
+    ) async throws -> (credential: OAuthCredential, verifiedOldAccountID: String?) {
+        var credential = credential
+        if (credential.accountIdentifier ?? "").isEmpty {
+            let probe = CloudDriveFileService(
+                connection: editingConnection ?? RemoteConnection(
+                    id: UUID(), name: kind.title, kind: kind, host: "dropbox", port: 443,
+                    username: "", rootPath: "/", usesTLS: true, createdAt: .now),
+                credential: RemoteCredential(password: "", cloudCredential: .oauth(credential))
+            )
+            let id = try await probe.dropboxAccountID(persistRefreshedCredential: false)
+            credential = OAuthCredential(
+                provider: credential.provider, accessToken: credential.accessToken,
+                refreshToken: credential.refreshToken, expirationDate: credential.expirationDate,
+                accountIdentifier: id, grantedScopes: credential.grantedScopes)
+        }
+        guard let editingConnection else { return (credential, nil) }
+        let blocked = NasFinderError.invalidConfiguration(
+            "기존 연결과 같은 Dropbox 계정임을 확인하지 못했습니다. 기존 연결은 유지됩니다. 새 연결로 추가해 주세요.")
+        guard case let .oauth(oldOAuth)? = (try? store.credential(for: editingConnection))?.cloudCredential else {
+            throw blocked
+        }
+        var oldID = oldOAuth.accountIdentifier
+        if (oldID ?? "").isEmpty {
+            oldID = try? await CloudDriveFileService(
+                connection: editingConnection,
+                credential: RemoteCredential(password: "", cloudCredential: .oauth(oldOAuth))
+            ).dropboxAccountID(persistRefreshedCredential: false)
+        }
+        if ConnectionStore.isDifferentAccount(oldOAuth, credential, verifiedOldAccountID: oldID) { throw blocked }
+        return (credential, oldOAuth.accountIdentifier == nil ? oldID : nil)
     }
 
     @MainActor
