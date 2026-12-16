@@ -212,6 +212,22 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(try store.cloudCredential(for: connectionID))
     }
 
+    func testSameEmailDifferentDropboxAccountIDsAreSeparated() {
+        func cred(_ id: String?) -> OAuthCredential {
+            OAuthCredential(provider: .dropbox, accessToken: "fake-a", refreshToken: nil,
+                            expirationDate: nil, accountIdentifier: id, grantedScopes: [])
+        }
+        // 이메일은 모델에 없으므로 같은 이메일이어도 account_id만으로 판단한다.
+        XCTAssertTrue(ConnectionStore.isDifferentAccount(cred("dbid:fake-1"), cred("dbid:fake-2")))
+        XCTAssertFalse(ConnectionStore.isDifferentAccount(cred("dbid:fake-1"), cred("dbid:fake-1")))
+        // 누락(이전/새 ID 없음)은 같은 계정임을 확인할 수 없으므로 차단한다.
+        XCTAssertTrue(ConnectionStore.isDifferentAccount(cred(nil), cred("dbid:fake-2")))
+        XCTAssertTrue(ConnectionStore.isDifferentAccount(cred("dbid:fake-1"), cred(nil)))
+        XCTAssertTrue(ConnectionStore.isDifferentAccount(cred(nil), cred(nil)))
+        XCTAssertFalse(ConnectionStore.isDifferentAccount(cred(nil), cred("dbid:fake-1"), verifiedOldAccountID: "dbid:fake-1"))
+        XCTAssertTrue(ConnectionStore.isDifferentAccount(cred(nil), cred("dbid:fake-2"), verifiedOldAccountID: "dbid:fake-1"))
+    }
+
     func testTemporaryS3CredentialRoundTrip() throws {
         let connectionID = UUID()
         let store = KeychainCredentialStore()

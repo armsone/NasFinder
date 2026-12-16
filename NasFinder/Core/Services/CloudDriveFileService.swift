@@ -60,6 +60,18 @@ actor CloudDriveFileService: RemoteFileService {
         _ = try await list(directory: "/")
     }
 
+    /// Dropbox 계정 식별자(account_id). 동일 이메일의 서로 다른 계정을 구분하는 데만 쓴다.
+    func dropboxAccountID(persistRefreshedCredential: Bool = true) async throws -> String {
+        guard oauth.provider == .dropbox else { throw CloudDriveError.unsupportedProvider }
+        try await refreshAccessTokenIfNeeded(persistCredential: persistRefreshedCredential)
+        var request = authorizedRequest(URL(string: "https://api.dropboxapi.com/2/users/get_current_account")!)
+        request.httpMethod = "POST"
+        let object = try await json(request)
+        guard let id = (object["account_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else { throw CloudDriveError.invalidResponse }
+        return id
+    }
+
     /// 표시용 계정 정보만 가져온다. 연결의 UUID나 파일 경로는 바꾸지 않는다.
     func dropboxAccountDisplayName(persistRefreshedCredential: Bool = true) async throws -> String {
         guard oauth.provider == .dropbox else { throw CloudDriveError.unsupportedProvider }
