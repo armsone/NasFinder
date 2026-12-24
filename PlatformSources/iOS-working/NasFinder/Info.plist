@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>photo.on.rectangle</string>
+			<key>UIApplicationShortcutItemTitle</key><string>사진 고르기</string>
+			<key>UIApplicationShortcutItemType</key><string>com.armsone.nasfinder.photo</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>bolt.fill</string>
+			<key>UIApplicationShortcutItemTitle</key><string>퀵 무비</string>
+			<key>UIApplicationShortcutItemType</key><string>com.armsone.nasfinder.quick</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>figure.golf</string>
+			<key>UIApplicationShortcutItemTitle</key><string>AiShot 촬영</string>
+			<key>UIApplicationShortcutItemType</key><string>com.armsone.nasfinder.aishot</string>
+		</dict>
+	</array>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AiShot에서 타격음을 감지하고 현장 소리를 담거나, 영상 편집에서 음성 해설을 녹음할 때 마이크를 사용합니다.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>자막 만들기를 눌렀을 때만 기기 안에서 음성을 인식합니다. 오디오는 외부로 전송되지 않습니다.</string>
+	<key>CFBundleDisplayName</key>
+	<string>NasFinder</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>NasFinder 파일</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.content</string>
+				<string>public.data</string>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audiovisual-content</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.armsone.nasfinder</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nasfinder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>Dropbox OAuth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>db-yrvp63r1yokddm1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>Microsoft OAuth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>msauth.com.armsone.nasfinder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>Google OAuth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.747776487519-62dfscj170itd8b6qt3slfk9r7f68moc</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>Google Photos OAuth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.54458207874-u67ssi4fl73tkakqlmh61tt94hhm6esh</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Google 로그인 인증을 완료하기 위해 시스템 인증 브라우저와 통신합니다.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>AiShot 스윙 촬영과 기기 간 전송용 QR 코드 스캔에 카메라를 사용합니다.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>네트워크 저장공간과 폰하드를 사용하려면 로컬 네트워크 접근이 필요합니다.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>다른 기기에서 받은 사진, 영상과 Live Photo를 사진 보관함에 저장합니다.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>선택한 Live Photo의 원본 사진과 움직임 영상을 함께 전송하거나, 달력에서 사진 보관함의 날짜별 사진·영상을 찾아볼 때 사용합니다.</string>
+	<key>NasFinderGoogleClientID</key>
+	<string>747776487519-62dfscj170itd8b6qt3slfk9r7f68moc.apps.googleusercontent.com</string>
+	<key>NasFinderGooglePhotosClientID</key>
+	<string>54458207874-u67ssi4fl73tkakqlmh61tt94hhm6esh.apps.googleusercontent.com</string>
+	<key>NasFinderKeychainAccessGroup</key>
+	<string>$(DEVELOPMENT_TEAM).com.armsone.nasfinder.shared</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Pretendard-Regular.otf</string>
+		<string>Pretendard-Medium.otf</string>
+		<string>Pretendard-SemiBold.otf</string>
+		<string>Pretendard-Bold.otf</string>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>iina</string>
+		<string>movistpro</string>
+	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>브라우저 즐겨찾기</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.intosharp.hanclip.browser-favorites</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>hanclipfavorites</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>application/vnd.hanclip.browser-favorites+json</string>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
