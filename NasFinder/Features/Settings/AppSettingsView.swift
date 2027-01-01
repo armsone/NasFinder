@@ -6,7 +6,7 @@ struct AppSettingsView: View {
     @ObservedObject private var privacy = PrivacyMode.shared
     @AppStorage(InterfaceIconStyle.storageKey) private var iconStyleRawValue = ""
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     #if targetEnvironment(macCatalyst)
     @ObservedObject private var updateManager = MacDirectUpdateManager.shared
     #endif
@@ -322,9 +322,9 @@ struct AppSettingsView: View {
         Section {
             GeometryReader { geometry in
                 let spacing: CGFloat = ui(8)
-                let cardWidth = (geometry.size.width - spacing * 2) / 3
+                let cardWidth = (geometry.size.width - spacing) / 2
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: 3),
+                    columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: 2),
                     spacing: spacing
                 ) {
                     ForEach(AppThemePreference.allCases) { theme in
@@ -361,7 +361,7 @@ struct AppSettingsView: View {
         let current = InterfaceIconStyle.resolved(iconStyleRawValue, theme: selectedTheme)
         settingsSubheading("아이콘 스타일", systemImage: "square.grid.2x2")
 
-        // 승인 보드 06: 스타일마다 한 행(선택 표시 · 이름 · 설명 · 샘플 아이콘). 6개 테마 공통.
+        // 승인 보드 06: 스타일마다 한 행(선택 표시 · 이름 · 설명 · 샘플 아이콘). 4개 테마 공통.
         ForEach(InterfaceIconStyle.allCases) { style in
             interfaceIconStyleRow(style, isSelected: current == style)
         }
@@ -463,7 +463,7 @@ struct AppSettingsView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(theme.title) 테마")
+        .accessibilityLabel(theme.title)
         .accessibilityValue(isSelected ? "선택됨" : "선택 안 됨")
     }
 

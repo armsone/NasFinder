@@ -824,14 +824,14 @@ private struct FavoriteCell: View {
     @EnvironmentObject private var connectionStore: ConnectionStore
 
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     let favorite: FavoriteItem
     let side: CGFloat
     /// Porcelain 타일 폭. 없으면 커버 폭과 같다. 긴 이름 때문에 넓히지 않는다.
     var captionWidth: CGFloat? = nil
 
-    /// 6개 테마 모두 같은 승인안 셀을 쓴다.
+    /// 4개 테마 모두 같은 승인안 셀을 쓴다.
     private var isPorcelain: Bool { true }
 
     var body: some View {
@@ -842,7 +842,7 @@ private struct FavoriteCell: View {
         }
     }
 
-    /// 6개 테마 공통(승인 보드 01): 테두리·서비스 배지 없는 커버, 아래에 순수 이름(두 줄까지 예약). 커버·이름 모두 가운데 정렬.
+    /// 4개 테마 공통(승인 보드 01): 테두리·서비스 배지 없는 커버, 아래에 순수 이름(두 줄까지 예약). 커버·이름 모두 가운데 정렬.
     private var porcelainBody: some View {
         VStack(alignment: .center, spacing: 5) {
             cover

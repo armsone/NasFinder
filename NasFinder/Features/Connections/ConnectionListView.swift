@@ -74,7 +74,7 @@ struct ConnectionListView: View {
     @EnvironmentObject private var favoriteStore: FavoriteStore
     @EnvironmentObject private var browserFavoritesStore: BrowserFavoritesStore
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     @AppStorage("googlePhotos.networkHidden.v1") private var googlePhotosHidden = false
     @AppStorage("googlePhotos.networkName.v1") private var googlePhotosName = "Google 포토"
@@ -147,7 +147,7 @@ struct ConnectionListView: View {
 
     var body: some View {
         NavigationStack {
-            // 6개 테마 모두 같은 승인안 홈(porcelainHome)을 쓰고 색만 바뀐다. 예전 목록 홈은 쓰지 않는다.
+            // 4개 테마 모두 같은 승인안 홈(porcelainHome)을 쓰고 색만 바뀐다. 예전 목록 홈은 쓰지 않는다.
             porcelainHome
             .background(SkyBreezeBackground())
             // 브랜드가 사이드바·헤더에 있어 Mac 막대 제목을 겹쳐 두지 않는다. 셸 사이드바에서는 고른 행 이름을 쓴다.
@@ -1036,7 +1036,7 @@ struct ConnectionListView: View {
 
     @ToolbarContentBuilder
     private var dashboardLogoToolbar: some ToolbarContent {
-        // 6개 테마 공통: 폰은 홈 안 앱 헤더, 패드·Mac은 사이드바 브랜드 + 오른쪽 버튼 묶음.
+        // 4개 테마 공통: 폰은 홈 안 앱 헤더, 패드·Mac은 사이드바 브랜드 + 오른쪽 버튼 묶음.
         porcelainToolbar
     }
 
@@ -1149,7 +1149,7 @@ private struct WebHardNetworkLocationRow: View {
     var sidebar = false
 
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     init(summary: String? = nil, compact: Bool = false, tile: Bool = false, sidebar: Bool = false) {
         self.summary = summary
@@ -1159,7 +1159,7 @@ private struct WebHardNetworkLocationRow: View {
     }
 
     private var isEnamel: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     @ViewBuilder
@@ -1690,9 +1690,9 @@ struct TrailerDraftManagerView: View {
     @State private var renamingID: UUID?
     @State private var renameText = ""
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
-    /// 6개 테마 공통 승인안 화면.
+    /// 4개 테마 공통 승인안 화면.
     private var isPorcelain: Bool { true }
 
     private var listContent: some View {
@@ -2293,10 +2293,10 @@ private struct NetworkLocationCard: View {
 private struct AddNetworkLocationCard: View {
     let action: () -> Void
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     private var isBKStyle: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     var body: some View {
@@ -2526,9 +2526,9 @@ private func formattedByteCount(_ byteCount: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: max(0, byteCount), countStyle: .file)
 }
 
-// MARK: - 공통 홈(6개 테마)
+// MARK: - 공통 홈(4개 테마)
 
-/// 6개 테마 공통 홈(승인 보드 01). 색은 현재 테마의 의미 색만 바뀐다. 폰: 브랜드 헤더 → 즐겨찾기 커버 선반 → 파일 열기 2×2 →
+/// 4개 테마 공통 홈(승인 보드 01). 색은 현재 테마의 의미 색만 바뀐다. 폰: 브랜드 헤더 → 즐겨찾기 커버 선반 → 파일 열기 2×2 →
 /// Browser·추가 → 붉은 영상 만들기·보관한 편집 → 전송·저장공간. 넓은 화면(패드·Mac): 주요 목적지
 /// 사이드바 + 큰 즐겨찾기 4열, 그 아래 파일 열기와 영상 작업 두 칸. 기존 연결·메뉴·길게 누르기·
 /// 시트·내비게이션 상태를 그대로 쓴다.
@@ -2644,7 +2644,7 @@ extension ConnectionListView {
             .help("설정 (⌘,)")
         }
 
-        // 병기스타일 테마 전환 버튼 (짧게 탭: 다음 테마, 500ms 롱프레스: 6종 선택 메뉴).
+        // 병기스타일 테마 전환 버튼 (짧게 탭: 다음 테마, 500ms 롱프레스: 4종 선택 메뉴).
         ByungkiThemeControlButton(
             selectedThemeRawValue: $selectedThemeRawValue,
             isBadgeStyle: false,
@@ -3462,7 +3462,7 @@ extension ConnectionListView {
     ) -> AnyView {
         let content = detail()
         // AnyView: 사이드바가 다시 이 호스트를 쓰는 재귀 구조라 불투명 타입을 끊는다.
-        // 6개 테마 모두 넓은 화면에서 같은 사이드바 호스트를 쓴다.
+        // 4개 테마 모두 넓은 화면에서 같은 사이드바 호스트를 쓴다.
         return AnyView(
             GeometryReader { geometry in
                 let width = geometry.size.width

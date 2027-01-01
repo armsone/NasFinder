@@ -527,7 +527,7 @@ struct VideoTrailerView: View {
         _persistedRecord = State(initialValue: persisted?.record)
     }
 
-    @AppStorage(AppThemePreference.storageKey) private var themeRawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var themeRawValue = AppThemePreference.auto.rawValue
 
     var body: some View {
         let _ = themeRawValue
@@ -1701,8 +1701,8 @@ private struct TrailerSettingsHost: View {
         .background(isPorcelain ? PorcelainMetrics.paper : Color.clear)
     }
 
-    @AppStorage(AppThemePreference.storageKey) private var themeRawValue = AppThemePreference.light.rawValue
-    /// 6개 테마 공통 바탕.
+    @AppStorage(AppThemePreference.storageKey) private var themeRawValue = AppThemePreference.auto.rawValue
+    /// 4개 테마 공통 바탕.
     private var isPorcelain: Bool { true }
 }
 
@@ -1756,7 +1756,7 @@ private struct VideoTrailerSettings: View {
     @Binding var voiceovers: [TrailerVoiceoverTake]
     @Binding var textMark: MovieTextMark?
     @EnvironmentObject private var inboxStore: SharedInboxStore
-    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.auto.rawValue
     @State private var showingMusicPicker = false
     /// The finished video fills the whole window. The same preview view (and so the same
     /// player, position and play/pause state) stays in the tree; only its siblings go away.

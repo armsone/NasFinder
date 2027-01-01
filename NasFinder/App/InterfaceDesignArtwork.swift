@@ -405,7 +405,7 @@ enum InterfaceDesignArtwork {
         guard let id = canonical(name), let artwork = asset(id, style: style) else {
             return UIImage(systemName: originalSymbol(name))
         }
-        let cacheKey = "\(style.rawValue)-\(id)-\(pointSize)-\(tintable)-\(AppThemePreference.current.rawValue)" as NSString
+        let cacheKey = "\(style.rawValue)-\(id)-\(pointSize)-\(tintable)-\(AppThemePreference.current.resolvedTheme.rawValue)" as NSString
         if let cached = fittedCache.object(forKey: cacheKey) { return cached }
         let size = max(1, pointSize)
         let format = UIGraphicsImageRendererFormat.preferred()

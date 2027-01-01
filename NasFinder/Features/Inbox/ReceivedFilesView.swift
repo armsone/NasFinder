@@ -107,7 +107,7 @@ struct ReceivedFilesView: View {
         ReceivedFilesLayoutStyle.details.rawValue
     @AppStorage("receivedFilesOverflowDark.v1") private var overflowUsesDarkBackground = false
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @State private var previewItem: RemoteFileItem?
     @State private var inlineMusic = InlineMusicPlayback()
     @State private var trailerSelection: VideoTrailerSelection?
@@ -875,7 +875,7 @@ struct ReceivedFilesView: View {
     }
 
     private var isEnamel: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     private var gridColumns: [GridItem] {

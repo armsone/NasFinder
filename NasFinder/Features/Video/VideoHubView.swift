@@ -31,7 +31,7 @@ struct VideoHubView: View {
     @ObservedObject private var router = AppShellRouter.shared
     @ObservedObject private var shareIntents = ShareIntentCoordinator.shared
     @Environment(\.usesShellSidebar) private var usesShellSidebar
-    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.auto.rawValue
     @State private var resumingDraft: TrailerDraftEntry?
     @State private var notice: String?
     /// 허브 스택에 올린 화면. 사이드바/가로 막대로 목적지를 바꾸면 비워서 이전 목적지의 화면이 새 루트를 덮지 않게 한다.

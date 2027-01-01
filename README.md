@@ -1,5 +1,7 @@
 # NasFinder
 
+2.48.3에서 테마를 자동으로 설정하면 기기의 밝은 화면과 어두운 화면 전환을 바로 반영합니다.
+
 NasFinder는 iPhone에서 Synology NAS와 SFTP 서버의 파일을 탐색하고, 사진·영상 썸네일과 미리보기를 제공하며, Apple 파일 앱의 위치로 연결하는 네이티브 SwiftUI 앱입니다.
 
 ## 현재 MVP

@@ -203,11 +203,11 @@ private enum WebHardFileLayoutStyle: String, CaseIterable, Identifiable {
 struct WebHardConnectionPanel: View {
     @EnvironmentObject private var controller: WebHardServerController
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @State private var isExpanded = false
 
     private var isEnamel: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     var body: some View {
@@ -348,11 +348,11 @@ struct WebHardConnectionPanel: View {
 private struct WebHardConnectionControls: View {
     @EnvironmentObject private var controller: WebHardServerController
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @State private var isPasswordExpanded = false
 
     private var isEnamel: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     var body: some View {
@@ -599,7 +599,7 @@ struct WebHardServerView: View {
     @AppStorage("browser.coverFlowBackground.v1")
     private var coverFlowUsesDarkBackground = false
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @State private var coverFlowReturnStyle: WebHardFileLayoutStyle?
     @State private var shareItem: WebHardShareItem?
     @State private var deleteCandidate: WebHardFileItem?
@@ -613,7 +613,7 @@ struct WebHardServerView: View {
     }
 
     private var isEnamel: Bool {
-        false // 예전 에나멜 장식은 6개 테마에 없다.
+        false // 예전 에나멜 장식은 4개 테마에 없다.
     }
 
     var body: some View {

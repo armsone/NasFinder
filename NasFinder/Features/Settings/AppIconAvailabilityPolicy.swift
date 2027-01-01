@@ -50,7 +50,7 @@ enum AppIconAvailabilityPolicy {
         let remembersCurrentIcon: Bool
     }
 
-    /// 테마와 런처 아이콘은 서로 독립이다. 6개 테마 중 무엇을 골라도 앱 아이콘을
+    /// 테마와 런처 아이콘은 서로 독립이다. 4개 테마 중 무엇을 골라도 앱 아이콘을
     /// 바꾸거나 되돌리지 않는다(항상 `nil`). 아이콘은 앱 아이콘 설정에서만 바꾼다.
     static func themeSynchronization(
         from oldTheme: AppThemePreference,

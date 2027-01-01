@@ -248,7 +248,7 @@ struct FileBrowserView: View {
     @AppStorage("fileBrowserFoldersFirst") private var foldersFirst = true
     @AppStorage("browser.coverFlowBackground.v1") private var coverFlowUsesDarkBackground = false
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @StateObject private var viewModel: FileBrowserViewModel
     @StateObject private var trafficTracker: PageNetworkTrafficTracker
     @StateObject private var shareCoordinator = RemoteFileShareCoordinator()
@@ -2032,11 +2032,11 @@ struct FileBrowserView: View {
         }
     }
 
-    /// 예전 테마별 열 배치는 쓰지 않는다(6개 테마 공통).
+    /// 예전 테마별 열 배치는 쓰지 않는다(4개 테마 공통).
     private var usesUnifiedColumns: Bool { true }
 
     private func columns(for style: LayoutStyle) -> [GridItem] {
-        // 6개 테마 모두 같은 승인안 열 배치를 쓴다.
+        // 4개 테마 모두 같은 승인안 열 배치를 쓴다.
         if usesUnifiedColumns {
             return porcelainColumns(for: style)
         }

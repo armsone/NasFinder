@@ -244,7 +244,7 @@ func uiBar(_ value: CGFloat) -> CGFloat {
 
 extension Font {
     /// A text style that keeps its Dynamic Type behavior on iPhone and iPad and renders at 1.5x
-    /// its previous Mac size on the Mac. 6개 테마 공통으로 번들 Pretendard의 실제 굵기 파일을 쓰고,
+    /// its previous Mac size on the Mac. 4개 테마 공통으로 번들 Pretendard의 실제 굵기 파일을 쓰고,
     /// `design`을 준 글자(고정폭 등)만 시스템 글꼴로 둔다. 이어 붙인 `.weight`·`.bold()`는 같은 Pretendard 가족의 등록된 굵기 파일에서 찾는다.
     static func ui(_ style: Font.TextStyle, design: Font.Design? = nil) -> Font {
         MacUIScale.font(style, design: design)

@@ -482,7 +482,7 @@ struct AppShellView: View {
     /// 설정 탭을 길게 눌러 프라이버시 모드를 바꾼 직후, 손을 뗄 때 일어나는 탭(설정 열기)을 한 번 건너뛴다.
     @State private var settingsLongPressFired = false
     @State private var railPopoverTab: AppTab?
-    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.auto.rawValue
     @ObservedObject private var privacy = PrivacyMode.shared
     @ObservedObject private var router = AppShellRouter.shared
     @ObservedObject private var sidebarOrder = SidebarOrderStore.shared
@@ -1334,7 +1334,7 @@ struct ToolsView: View {
     @State private var snapshot = StorageSnapshot.current()
     @ObservedObject private var workbench = WorkbenchStore.shared
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     struct ToolHost: Identifiable {
         let id: UUID

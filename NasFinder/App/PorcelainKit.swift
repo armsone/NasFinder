@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 6개 테마 공통 레이아웃 부품. 홈·보관한 편집·저장공간 등에서 같은 위계와 간격을 쓰고,
+/// 4개 테마 공통 레이아웃 부품. 홈·보관한 편집·저장공간 등에서 같은 위계와 간격을 쓰고,
 /// 색은 현재 테마의 의미 색(AppThemePalette)에서 읽는다.
 enum PorcelainMetrics {
     /// 이 폭 이상이면 사이드바 + 콘텐츠 작업 영역.
@@ -59,7 +59,7 @@ enum PorcelainMetrics {
 /// SwiftUI는 body에서 읽지 않은 저장값의 변경으로는 다시 그리지 않으므로, 쓰는 뷰는 body 첫 줄에서
 /// `let _ = themeRefresh.theme`로 반드시 읽는다. 읽지 않으면 입력이 같은 하위 뷰가 예전 테마 색에 머문다.
 struct ThemeRefresh: DynamicProperty {
-    @AppStorage(AppThemePreference.storageKey) private var rawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var rawValue = AppThemePreference.auto.rawValue
     @AppStorage(InterfaceIconStyle.storageKey) private var iconStyleRawValue = ""
 
     var theme: AppThemePreference { let _ = iconStyleRawValue; return .resolved(rawValue) }

@@ -586,7 +586,7 @@ struct WorkbenchView: View {
     @State private var notice: String?
     @Environment(\.usesShellSidebar) private var usesShellSidebar
     @Environment(\.workbenchTabActive) private var workbenchTabActive
-    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.light.rawValue
+    @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue = AppThemePreference.auto.rawValue
     private var themeRefresh = ThemeRefresh()
     /// 넓은 창 오른쪽 패널에 넣을 때 셸이 넘기는 닫기 동작. 있으면 뿌리에서 시스템 막대 대신
     /// 좁은 한 줄 머리글(제목·담은 수·새 포켓·닫기)을 쓴다. 전체 화면 작업대는 nil이라 그대로다.

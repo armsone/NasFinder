@@ -23,7 +23,7 @@ enum InterfaceIconStyle: String, CaseIterable, Identifiable, Sendable {
 
     var isAtlas: Bool { self == .dimension || self == .realistic }
 
-    /// 저장값이 없으면 6개 테마 모두 심플로 시작한다. 한 번 고르면 모든 테마에 적용되고,
+    /// 저장값이 없으면 4개 테마 모두 심플로 시작한다. 한 번 고르면 모든 테마에 적용되고,
     /// 테마를 바꿔도 이 선택은 바뀌지 않는다.
     static func resolved(_ rawValue: String?, theme: AppThemePreference) -> Self? {
         if let rawValue, let style = Self(rawValue: rawValue) { return style }
@@ -175,7 +175,7 @@ enum ThemeIconArtwork {
 
     /// 실루엣(알파)만 남기고 테마 글자색으로 채운 비트맵. 테마별로 캐시한다.
     static func tinted(_ image: UIImage, key: String, theme: AppThemePreference) -> UIImage {
-        let cacheKey = "\(key)-\(theme.rawValue)"
+        let cacheKey = "\(key)-\(theme.resolvedTheme.rawValue)"
         lock.lock()
         defer { lock.unlock() }
         if let cached = tintedCache[cacheKey] { return cached }
@@ -306,7 +306,7 @@ struct ThemeIcon: View {
     var isActionOverride: Bool? = nil
 
     @AppStorage(AppThemePreference.storageKey) private var themeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @State private var atlasImage: UIImage?
     @State private var loadedAtlasStyle: InterfaceIconStyle?
 
@@ -386,25 +386,30 @@ struct ThemeIcon: View {
 
 /// 2.17.0 첫 실행에서 한 번만 라이트 테마(예전 Porcelain)와 리얼리스틱 아이콘을 켠다. 마커가 생긴 뒤에는
 /// 사용자가 고른 테마·아이콘 스타일을 다시 덮어쓰지 않는다. 앱 아이콘과 다른 설정은 건드리지 않는다.
+/// 저장된 테마가 없는 새 설치는 테마를 쓰지 않아 기본값인 자동으로 시작한다.
 enum PorcelainActivation {
     static let markerKey = "app.theme.porcelain.activation.2.17.0"
 
     static func applyOnce(defaults: UserDefaults = .standard) {
         guard !defaults.bool(forKey: markerKey) else { return }
-        defaults.set(AppThemePreference.light.rawValue, forKey: AppThemePreference.storageKey)
+        if defaults.string(forKey: AppThemePreference.storageKey) != nil {
+            defaults.set(AppThemePreference.light.rawValue, forKey: AppThemePreference.storageKey)
+        }
         defaults.set(InterfaceIconStyle.realistic.rawValue, forKey: InterfaceIconStyle.storageKey)
         defaults.set(true, forKey: markerKey)
     }
 }
 
-/// 2.28.0(Jarvis 셸) 첫 실행에서 한 번만 승인된 Jarvis 테마를 켠다. 마커가 생긴 뒤에는 사용자가 고른
-/// 테마를 다시 덮어쓰지 않으며, 다른 5개 테마는 테마 단추·설정에서 그대로 고를 수 있다. 아이콘 스타일·앱 아이콘은 건드리지 않는다.
+/// 2.28.0(Jarvis 셸) 첫 실행에서 한 번만 어두운 나이트 테마를 켠다. 마커가 생긴 뒤에는 사용자가 고른
+/// 테마를 다시 덮어쓰지 않으며, 다른 테마는 테마 단추·설정에서 그대로 고를 수 있다. 아이콘 스타일·앱 아이콘은 건드리지 않는다.
 enum JarvisShellActivation {
     static let markerKey = "app.theme.jarvis.activation.2.28.0"
 
     static func applyOnce(defaults: UserDefaults = .standard) {
         guard !defaults.bool(forKey: markerKey) else { return }
-        defaults.set(AppThemePreference.jarvis.rawValue, forKey: AppThemePreference.storageKey)
+        if defaults.string(forKey: AppThemePreference.storageKey) != nil {
+            defaults.set(AppThemePreference.night.rawValue, forKey: AppThemePreference.storageKey)
+        }
         defaults.set(true, forKey: markerKey)
     }
 }
@@ -417,7 +422,7 @@ struct InterfaceIcon: View {
     var fitsBitmap = false
 
     @AppStorage(AppThemePreference.storageKey) private var themeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @AppStorage(InterfaceIconStyle.storageKey) private var styleRawValue = ""
     @Environment(\.shellSidebarChild) private var sidebarChild
     @Environment(\.colorScheme) private var colorScheme

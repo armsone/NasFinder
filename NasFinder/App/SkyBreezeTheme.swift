@@ -1,18 +1,14 @@
+import Observation
 import SwiftUI
 import UIKit
 
-/// 사용자가 고르는 정확히 6개 테마. 모든 테마가 같은 배치·같은 Pretendard 글자·같은 썸네일 크기를 쓰고
-/// 의미 색(AppThemePalette)만 바뀐다. 예전 원시 저장값(system/day/porcelain 등)은 저장값을 고치지 않고
-/// 읽을 때만 라이트로 해석한다.
-/// 사용자가 고르는 정확히 6개 테마 (병기스타일 테마).
-/// 순서: light(밝은), medium(중간), dark(어두운), jarvis(자비스), friday(프라이데이), ultron(울트론).
-/// 예전 저장값 night는 dark, bkstyle은 medium으로 읽으며, 저장값을 다시 쓰지 않는다.
+/// 사용자가 고르는 4개 테마(자동 포함). 모든 테마가 같은 배치·같은 Pretendard 글자·같은 썸네일 크기를 쓰고
+/// 의미 색(AppThemePalette)만 바뀐다. 자동은 기기 OS가 밝은 모드면 라이트, 어두운 모드면 나이트다.
+/// 예전 원시 저장값(friday/medium/bkstyle/day/porcelain 등)은 저장값을 고치지 않고 읽을 때만 현재 테마로 해석한다.
 enum AppThemePreference: String, CaseIterable, Identifiable, Sendable {
+    case auto
     case light
-    case bkstyle = "medium"
-    case night = "dark"
-    case jarvis
-    case friday
+    case night
     case ultron
 
     static let storageKey = "app.theme.preference.v1"
@@ -21,33 +17,27 @@ enum AppThemePreference: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .light: "밝은"
-        case .bkstyle: "중간"
-        case .night: "어두운"
-        case .jarvis: "자비스"
-        case .friday: "프라이데이"
+        case .auto: "자동"
+        case .light: "라이트"
+        case .night: "나이트"
         case .ultron: "울트론"
         }
     }
 
     var shortDescription: String {
         switch self {
-        case .light: "밝은 바탕 · 올리브 녹색 강조"
-        case .bkstyle: "중간 바탕 · 깊은 올리브 강조"
-        case .night: "어두운 바탕 · 연두 강조"
-        case .jarvis: "어두운 청록 · 시안 강조"
-        case .friday: "밝은 호박색 바탕 · 오렌지 강조"
+        case .auto: "기기의 밝은·어두운 모드에 따라 라이트 또는 나이트"
+        case .light: "크림 바탕 · 갈색 주황 강조"
+        case .night: "짙은 남색 바탕 · 청록 강조"
         case .ultron: "어두운 그래파이트 · 코랄 강조"
         }
     }
 
     var systemImage: String {
         switch self {
+        case .auto: "circle.righthalf.filled"
         case .light: "sun.max"
-        case .bkstyle: "circle.righthalf.filled"
         case .night: "moon"
-        case .jarvis: "circle.dashed"
-        case .friday: "hexagon"
         case .ultron: "shield"
         }
     }
@@ -57,24 +47,52 @@ enum AppThemePreference: String, CaseIterable, Identifiable, Sendable {
     }
 
     var isDark: Bool {
-        switch self {
-        case .light, .bkstyle, .friday: false
-        case .night, .jarvis, .ultron: true
+        switch resolvedTheme {
+        case .auto, .light: false
+        case .night, .ultron: true
         }
     }
 
-    /// 6개 표준 값 매핑. 예전 'night'는 dark, 'bkstyle'은 medium으로 읽고, 그 밖의 값은 light로 읽는다.
-    static func resolved(_ rawValue: String?) -> Self {
-        guard let rawValue else { return .light }
-        if rawValue == "night" { return .night }
-        if rawValue == "bkstyle" { return .bkstyle }
-        return Self(rawValue: rawValue) ?? .light
+    /// 자동은 기기 OS 모드에 따라 라이트 또는 나이트로 해석된다. 수동 선택은 그대로다.
+    func resolved(systemIsLight: Bool) -> Self {
+        switch self {
+        case .auto: return systemIsLight ? .light : .night
+        default: return self
+        }
     }
 
+    /// 지금 화면에 칠할 테마. 자동일 때 화면 본문에서 읽으면 `SystemAppearance`를 관찰하게 되어,
+    /// 화면을 켜 둔 채 OS 모드가 바뀌어도 바로 다시 그려진다.
+    var resolvedTheme: Self {
+        guard self == .auto else { return self }
+        return resolved(systemIsLight: SystemAppearance.shared.isLight)
+    }
+
+    /// 4개 표준 값과 예전 값의 매핑. friday/medium/bkstyle/day/digitalRain은 라이트,
+    /// jarvis/dark/night는 나이트, ultron은 그대로 읽는다. 없거나 그 밖의 값은 자동으로 읽는다.
+    static func resolved(_ rawValue: String?) -> Self {
+        guard let rawValue else { return .auto }
+        if let theme = Self(rawValue: rawValue) { return theme }
+        switch rawValue {
+        case "system":
+            return .auto
+        case "friday", "medium", "bkstyle", "day", "digitalRain", "porcelain", "skeuomorphism":
+            return .light
+        case "jarvis", "dark":
+            return .night
+        default:
+            return .auto
+        }
+    }
+
+    /// 짧게 누르면 라이트 → 나이트 → 울트론 순으로 돌고, 자동에서 첫 탭은 라이트다.
     var next: Self {
-        let cycle: [Self] = [.light, .friday, .jarvis, .ultron]
-        guard let currentIndex = cycle.firstIndex(of: self) else { return .light }
-        return cycle[(currentIndex + 1) % cycle.count]
+        switch self {
+        case .auto: return .light
+        case .light: return .night
+        case .night: return .ultron
+        case .ultron: return .light
+        }
     }
 
     static var current: Self {
@@ -83,45 +101,87 @@ enum AppThemePreference: String, CaseIterable, Identifiable, Sendable {
 
     var palette: AppThemePalette {
         switch self {
+        case .auto:
+            return resolvedTheme.palette
         case .light:
-            AppThemePalette(
-                background: 0xF5F4F0, surface: 0xFFFFFF, elevated: 0xFBFAF7, border: 0xE2DFD5,
-                text: 0x1F211C, secondary: 0x4A4C44, accent: 0x5C6B3C, selected: 0xE8EBDB,
-                danger: 0x9C3B2A, pressed: 0xECEBE4, onAccent: 0xFFFFFF, solidAction: 0x5C6B3C
-            )
-        case .bkstyle:
-            // medium (중간)
-            AppThemePalette(
-                background: 0xD9D3C7, surface: 0xECE8DF, elevated: 0xE6E1D6, border: 0xBDB6A7,
-                text: 0x1F211C, secondary: 0x3A3A34, accent: 0x46532C, selected: 0xCDD0B8,
-                danger: 0x8A2F1F, pressed: 0xCFC8BA, onAccent: 0xFFFFFF, solidAction: 0x46532C
-            )
-        case .night:
-            // dark (어두운)
-            AppThemePalette(
-                background: 0x1C1C1A, surface: 0x262622, elevated: 0x242422, border: 0x35342E,
-                text: 0xE9E7DF, secondary: 0xC2BFB3, accent: 0x93B163, selected: 0x2A3022,
-                danger: 0xE08674, pressed: 0x2E2E29, onAccent: 0x14180D, solidAction: 0x93B163
-            )
-        case .jarvis:
-            AppThemePalette(
-                background: 0x0C1420, surface: 0x162337, elevated: 0x121C2B, border: 0x20324A,
-                text: 0xE3EDF7, secondary: 0xB3C4D6, accent: 0x4CC2E6, selected: 0x12324A,
-                danger: 0xF28B82, pressed: 0x1C2D44, onAccent: 0x04202B, solidAction: 0x4CC2E6
-            )
-        case .friday:
-            AppThemePalette(
+            return AppThemePalette(
                 background: 0xF7EFE3, surface: 0xFFFDF8, elevated: 0xFFFAF1, border: 0xE8D8C0,
                 text: 0x2A1F16, secondary: 0x55422F, accent: 0x9A4A12, selected: 0xF6DFC0,
-                danger: 0xA3204A, pressed: 0xF0E2CC, onAccent: 0xFFFFFF, solidAction: 0x9A4A12
+                danger: 0xA3204A, pressed: 0xF0E2CC, onAccent: 0xFFFFFF, warn: 0x8A5A00
+            )
+        case .night:
+            return AppThemePalette(
+                background: 0x0C1420, surface: 0x162337, elevated: 0x121C2B, border: 0x20324A,
+                text: 0xE3EDF7, secondary: 0xB3C4D6, accent: 0x4CC2E6, selected: 0x12324A,
+                danger: 0xF28B82, pressed: 0x1C2D44, onAccent: 0x04202B, warn: 0xF0B45C
             )
         case .ultron:
-            AppThemePalette(
+            return AppThemePalette(
                 background: 0x121316, surface: 0x202328, elevated: 0x1A1C20, border: 0x2B2E34,
-                text: 0xE6E7EA, secondary: 0xB8BBC2, accent: 0xF2566A, selected: 0x3A1A20,
-                danger: 0xFF9A9A, pressed: 0x272A30, onAccent: 0x1A0508, solidAction: 0xF2566A
+                text: 0xE6E7EA, secondary: 0x8E929B, accent: 0xF2566A, selected: 0x3A1A20,
+                danger: 0xFF9A9A, pressed: 0x272A30, onAccent: 0x1A0508, solidAction: 0xF2566A,
+                warn: 0xE8A24F, mutedHex: 0xB8BBC2
             )
         }
+    }
+}
+
+/// 자동 테마가 따르는 기기 OS의 밝은·어두운 모드. 앱이 테마를 강제한 창·화면의 값을 OS로 오인하지 않도록
+/// 그 바깥인 창 장면(`UIWindowScene`)과 기기 화면의 특성만 읽는다.
+/// 저장된 선택값(`auto`)은 건드리지 않고, 수동으로 고정한 테마는 이 값을 읽지 않는다.
+@Observable
+final class SystemAppearance: @unchecked Sendable {
+    static let shared = SystemAppearance()
+
+    private(set) var isLight = true
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let followedScenes = NSHashTable<UIWindowScene>.weakObjects()
+
+    /// 첫 화면 전에 부른다. 장면이 연결될 때와 앱으로 돌아올 때 다시 읽는다.
+    @MainActor
+    func start() {
+        guard observers.isEmpty else { return }
+        apply(UIScreen.main.traitCollection.userInterfaceStyle)
+        observers = [UIScene.willConnectNotification, UIScene.didActivateNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let scene = note.object as? UIWindowScene else { return }
+                MainActor.assumeIsolated { self?.follow(scene) }
+            }
+        }
+    }
+
+    /// 켜 둔 채 OS 모드가 바뀌면 장면 특성 변경으로 바로 알 수 있다.
+    @MainActor
+    private func follow(_ scene: UIWindowScene) {
+        if !followedScenes.contains(scene) {
+            followedScenes.add(scene)
+            scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (scene: UIWindowScene, _: UITraitCollection) in
+                self?.apply(scene.traitCollection.userInterfaceStyle)
+            }
+        }
+        apply(scene.traitCollection.userInterfaceStyle)
+    }
+
+    @MainActor
+    func apply(_ style: UIUserInterfaceStyle) {
+        let light = style != .dark
+        if light != isLight { isLight = light }
+    }
+}
+
+/// 앱 뿌리에 테마를 적용한다. 수동 선택과 자동의 OS 모드 변경이 같은 길로 화면·창·내비게이션 막대에 반영된다.
+struct AppThemeApplication: ViewModifier {
+    let rawValue: String
+
+    func body(content: Content) -> some View {
+        let theme = AppThemePreference.resolved(rawValue).resolvedTheme
+        content
+            .tint(theme.palette.solidAction)
+            .preferredColorScheme(theme.preferredColorScheme)
+            .onChange(of: theme, initial: true) { _, newTheme in
+                MacUIScale.applyNavigationBarTheme(newTheme)
+                MacUIScale.applyWindowInterfaceStyle(isDark: newTheme.isDark)
+            }
     }
 }
 
@@ -129,16 +189,22 @@ enum AppThemePreference: String, CaseIterable, Identifiable, Sendable {
 struct AppThemePalette: Sendable {
     let backgroundHex, surfaceHex, elevatedHex, borderHex, textHex, secondaryHex: Int
     let accentHex, selectedHex, dangerHex, pressedHex, onAccentHex, solidActionHex: Int
+    /// 두 번째 보조 글자색(울트론 text2). 없으면 보조색을 그대로 쓴다.
+    let mutedHex: Int
+    let warnHex: Int
 
     init(
         background: Int, surface: Int, elevated: Int, border: Int, text: Int, secondary: Int,
-        accent: Int, selected: Int, danger: Int, pressed: Int, onAccent: Int, solidAction: Int? = nil
+        accent: Int, selected: Int, danger: Int, pressed: Int, onAccent: Int, solidAction: Int? = nil,
+        warn: Int, mutedHex: Int? = nil
     ) {
         backgroundHex = background; surfaceHex = surface; elevatedHex = elevated
         borderHex = border; textHex = text; secondaryHex = secondary
         accentHex = accent; selectedHex = selected; dangerHex = danger
         pressedHex = pressed; onAccentHex = onAccent
         solidActionHex = solidAction ?? accent
+        self.mutedHex = mutedHex ?? secondaryHex
+        warnHex = warn
     }
 
     var background: Color { Self.color(backgroundHex) }
@@ -147,6 +213,8 @@ struct AppThemePalette: Sendable {
     var border: Color { Self.color(borderHex) }
     var text: Color { Self.color(textHex) }
     var secondary: Color { Self.color(secondaryHex) }
+    /// 두 번째 보조 글자색.
+    var muted: Color { Self.color(mutedHex) }
     /// 브랜드 `Finder`·선택 표식 등 장식 강조색.
     var accent: Color { Self.color(accentHex) }
     var selected: Color { Self.color(selectedHex) }
@@ -154,14 +222,10 @@ struct AppThemePalette: Sendable {
     var pressed: Color { Self.color(pressedHex) }
     /// solidAction 위의 글자·글리프 색.
     var onAccent: Color { Self.color(onAccentHex) }
-    /// 채운 CTA 바탕. 병기스타일만 accent와 다르다(#C93629).
+    /// 채운 CTA 바탕. 기본은 accent와 같고, 필요할 때만 별도 값을 준다.
     var solidAction: Color { Self.color(solidActionHex) }
     /// 주의 글자·글리프 색. 항상 기호와 문구를 함께 쓰며 색만으로 전하지 않는다. 어두운 테마는 밝은 호박색, 밝은 테마는 짙은 호박색.
-    var warn: Color { Self.color(Self.isDark(backgroundHex) ? 0xE5B85C : 0x8A5A00) }
-    private static func isDark(_ hex: Int) -> Bool {
-        let r = Double((hex >> 16) & 0xFF), g = Double((hex >> 8) & 0xFF), b = Double(hex & 0xFF)
-        return (0.299 * r + 0.587 * g + 0.114 * b) < 128
-    }
+    var warn: Color { Self.color(warnHex) }
     var textUIColor: UIColor { Self.uiColor(textHex) }
 
     static func uiColor(_ hex: Int) -> UIColor {
@@ -337,7 +401,7 @@ enum ThemeServicePalette {
         let base = baseStyle(forServiceIdentifier: identifier)
             ?? fallbackStyle(forServiceIdentifier: identifier, theme: theme)
 
-        // 어두운 4테마는 서비스 고유색을 조금 밝혀 어두운 바탕에서 구분되게 한다.
+        // 어두운 테마는 서비스 고유색을 조금 밝혀 어두운 바탕에서 구분되게 한다.
         return theme.isDark ? base.blended(toward: (1, 1, 1), amount: 0.08) : base
     }
 
@@ -460,7 +524,7 @@ struct ThemedSymbol: View {
     var symbolSize: CGFloat? = nil
     var showsStatus = false
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
     @AppStorage(InterfaceIconStyle.storageKey) private var iconStyleRawValue = ""
 
     /// 앱 소유 캐노니컬 ID 전체(또는 기존 24개 ID)는 InterfaceIcon 렌더러로 그린다.
@@ -575,7 +639,7 @@ struct PhoneHardMark: View {
 struct SkyBreezeBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppThemePreference.storageKey) private var selectedThemeRawValue =
-        AppThemePreference.light.rawValue
+        AppThemePreference.auto.rawValue
 
     private var selectedTheme: AppThemePreference {
         .resolved(selectedThemeRawValue)
@@ -583,7 +647,7 @@ struct SkyBreezeBackground: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // 6개 테마 모두 장식 없이 테마 바탕색만 깐다.
+            // 4개 테마 모두 장식 없이 테마 바탕색만 깐다.
             SkyBreezeTheme.skyGradient(for: colorScheme, theme: selectedTheme)
                 .frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -592,7 +656,7 @@ struct SkyBreezeBackground: View {
     }
 }
 
-// MARK: - 병기스타일 테마 6종 네이티브 24×24 벡터 글리프 및 공통 상호작용 부품
+// MARK: - 병기스타일 테마 4종 네이티브 24×24 벡터 글리프 및 공통 상호작용 부품
 
 /// 24×24 SVG 뷰박스 기준의 정확한 기하 구조를 네이티브 SwiftUI Shape/Canvas로 렌더링.
 /// stroke 1.7 round, tint = currentColor (테마 accent 또는 호출부 전경색).
@@ -605,11 +669,10 @@ struct ByungkiThemeGlyph: View {
 
     private var canonical: String? {
         switch theme {
+        case .auto: return "theme_half"
         case .light: return "display_light"
-        case .bkstyle: return "theme_half"
         case .night: return "display_dark"
-        case .friday: return "theme_hexagon"
-        case .jarvis, .ultron: return nil // These two marks identify the named colour themes.
+        case .ultron: return nil // Ultron is identified by its named colour palette.
         }
     }
 
@@ -658,8 +721,8 @@ struct ByungkiThemeGlyph: View {
                 rays.move(to: CGPoint(x: 16.4, y: 7.6)); rays.addLine(to: CGPoint(x: 18, y: 6))
                 context.stroke(rays, with: .color(drawColor), style: strokeStyle)
 
-            case .bkstyle:
-                // medium (중간)
+            case .auto:
+                // 자동은 낮과 밤을 반씩 나눈 하프 서클로 표시한다.
                 // circle cx=12 cy=12 r=8
                 let circlePath = Path(ellipseIn: CGRect(x: 4, y: 4, width: 16, height: 16))
                 context.stroke(circlePath, with: .color(drawColor), style: strokeStyle)
@@ -689,56 +752,6 @@ struct ByungkiThemeGlyph: View {
                 moon.addCurve(to: CGPoint(x: 19.500, y: 14.600), control1: CGPoint(x: 14.803, y: 20.453), control2: CGPoint(x: 18.322, y: 18.181))
                 moon.closeSubpath()
                 context.stroke(moon, with: .color(drawColor), style: strokeStyle)
-
-            case .jarvis:
-                // circle cx=12 cy=12 r=9 stroke-dasharray="15.4 3.45" transform="rotate(-80 12 12)"
-                var jarvisContext = context
-                jarvisContext.translateBy(x: 12, y: 12)
-                jarvisContext.rotate(by: .degrees(-80))
-                jarvisContext.translateBy(x: -12, y: -12)
-
-                let outerCircle = Path(ellipseIn: CGRect(x: 3, y: 3, width: 18, height: 18))
-                let dashedStroke = StrokeStyle(
-                    lineWidth: 1.7,
-                    lineCap: .round,
-                    lineJoin: .round,
-                    dash: [15.4, 3.45]
-                )
-                jarvisContext.stroke(outerCircle, with: .color(drawColor), style: dashedStroke)
-
-                // circle cx=12 cy=12 r=5 stroke-width=1.4
-                let midCircle = Path(ellipseIn: CGRect(x: 7, y: 7, width: 10, height: 10))
-                let midStroke = StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-                context.stroke(midCircle, with: .color(drawColor), style: midStroke)
-
-                // circle cx=12 cy=12 r=1.7 fill=currentColor stroke=none
-                let centerDot = Path(ellipseIn: CGRect(x: 12 - 1.7, y: 12 - 1.7, width: 3.4, height: 3.4))
-                context.fill(centerDot, with: .color(drawColor))
-
-            case .friday:
-                // path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"
-                var hex = Path()
-                hex.move(to: CGPoint(x: 12, y: 3))
-                hex.addLine(to: CGPoint(x: 19.8, y: 7.5))
-                hex.addLine(to: CGPoint(x: 19.8, y: 16.5))
-                hex.addLine(to: CGPoint(x: 12, y: 21))
-                hex.addLine(to: CGPoint(x: 4.2, y: 16.5))
-                hex.addLine(to: CGPoint(x: 4.2, y: 7.5))
-                hex.closeSubpath()
-                context.stroke(hex, with: .color(drawColor), style: strokeStyle)
-
-                // circle cx=12 cy=12 r=3 fill=currentColor stroke=none
-                let centerCircle = Path(ellipseIn: CGRect(x: 9, y: 9, width: 6, height: 6))
-                context.fill(centerCircle, with: .color(drawColor))
-
-                // path d="M12 9V6.5M12 17.5V15M9 12H6.5M17.5 12H15" stroke-width=1.4
-                var cross = Path()
-                cross.move(to: CGPoint(x: 12, y: 9)); cross.addLine(to: CGPoint(x: 12, y: 6.5))
-                cross.move(to: CGPoint(x: 12, y: 17.5)); cross.addLine(to: CGPoint(x: 12, y: 15))
-                cross.move(to: CGPoint(x: 9, y: 12)); cross.addLine(to: CGPoint(x: 6.5, y: 12))
-                cross.move(to: CGPoint(x: 17.5, y: 12)); cross.addLine(to: CGPoint(x: 15, y: 12))
-                let crossStroke = StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-                context.stroke(cross, with: .color(drawColor), style: crossStroke)
 
             case .ultron:
                 // path d="M6 4h12l2.5 5v6l-4 5h-9l-4-5V9z"
@@ -789,11 +802,10 @@ extension AppThemePreference {
             Color(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255, opacity: 1)
         }
         switch self {
-        case .light: return (rgb(0xF5F4F0), rgb(0x5C6B3C))
-        case .bkstyle: return (rgb(0xD9D3C7), rgb(0x46532B))
-        case .night: return (rgb(0x1C1C1A), rgb(0x93B163))
-        case .jarvis: return (rgb(0x0C1520), rgb(0x4DC2E6))
-        case .friday: return (rgb(0xF8EFE3), rgb(0xB8651B))
+        // 자동 배지는 지금 적용 중인 팔레트를 따라가야 글리프가 바탕에 묻히지 않는다.
+        case .auto: return resolvedTheme.chooserBadgeColors
+        case .light: return (rgb(0xF7EFE3), rgb(0x9A4A12))
+        case .night: return (rgb(0x0C1420), rgb(0x4CC2E6))
         case .ultron: return (rgb(0x121316), rgb(0xF2566A))
         }
     }
@@ -829,7 +841,7 @@ private struct ThemeRightClickMenu<MenuItems: View>: ViewModifier {
     }
 }
 
-/// 병기스타일 테마 전환 공통 컨트롤 (짧게 탭: 다음 테마 순환, 500ms 롱프레스: 6종 선택 메뉴 열기).
+/// 병기스타일 테마 전환 공통 컨트롤 (짧게 탭: 다음 테마 순환, 500ms 롱프레스: 4종 선택 메뉴 열기).
 struct ByungkiThemeControlButton: View {
     @Binding var selectedThemeRawValue: String
     var isBadgeStyle: Bool = false
@@ -848,7 +860,7 @@ struct ByungkiThemeControlButton: View {
     }
 
     private var accessibilityLabelText: String {
-        "테마: \(currentTheme.title) (누르면 \(nextTheme.title), 길게 누르면 목록)"
+        return "테마: \(currentTheme.title) (누르면 \(nextTheme.title), 길게 누르면 목록)"
     }
 
     var body: some View {
@@ -900,11 +912,11 @@ struct ByungkiThemeControlButton: View {
                 .presentationCompactAdaptation(.popover)
         }
         .accessibilityLabel(accessibilityLabelText)
-        .accessibilityHint("두 번 탭하면 \(nextTheme.title) 테마로 바뀝니다. 길게 누르면 6종 선택 목록이 열립니다.")
+        .accessibilityHint("두 번 탭하면 \(nextTheme.title) 테마로 바뀝니다. 길게 누르면 4종 선택 목록이 열립니다.")
         .accessibilityAction(named: Text("테마 선택")) { showingThemeSheet = true }
     }
 
-    /// 버튼에 anchor된 작은 목록. 6종 모두 실제 테마 글리프 + 이름 + 현재 선택 체크를 그린다.
+    /// 버튼에 anchor된 작은 목록. 4종 모두 실제 테마 글리프 + 이름 + 현재 선택 체크를 그린다.
     /// 행 선택은 해당 테마만 설정하고 목록을 닫는다(순환 없음). 바깥 탭/취소로 닫혀도 onChange가 홀드 플래그를 비운다.
     private var themePopoverContent: some View {
         VStack(alignment: .leading, spacing: 0) {
